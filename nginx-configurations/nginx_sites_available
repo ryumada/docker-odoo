@@ -104,6 +104,45 @@ server {
                 return 404;
         }
 
+        # Standard REST API endpoint (/api/*): allows full REST methods and CORS for origins permitted by $bad_origin.
+        # Add external frontend origins to the $bad_origin map at the top of this file if needed.
+        location /api {
+                proxy_redirect off;
+                limit_except GET POST PUT PATCH DELETE OPTIONS { deny all; }
+
+                proxy_buffers 16 64k;
+                proxy_buffer_size 128k;
+                proxy_busy_buffers_size 256k;
+
+                # Strip CORS headers from Odoo backend to prevent duplicates
+                proxy_hide_header Access-Control-Allow-Origin;
+                proxy_hide_header Access-Control-Allow-Credentials;
+
+                # CORS preflight, answered by nginx
+                if ($request_method = OPTIONS) {
+                        add_header Access-Control-Allow-Origin  $http_origin always;
+                        add_header Access-Control-Allow-Methods "GET, POST, PUT, PATCH, DELETE, OPTIONS" always;
+                        add_header Access-Control-Allow-Headers "Authorization, Content-Type, Accept, Origin, X-Requested-With" always;
+                        add_header Access-Control-Max-Age       86400 always;
+                        add_header Vary Origin always;
+                        return 204;
+                }
+
+                # nginx sends no Access-Control-Allow-Origin header when $http_origin is empty
+                add_header Access-Control-Allow-Origin  $http_origin always;
+                add_header Access-Control-Allow-Methods "GET, POST, PUT, PATCH, DELETE, OPTIONS" always;
+                add_header Access-Control-Allow-Headers "Authorization, Content-Type, Accept, Origin, X-Requested-With" always;
+                add_header Vary Origin always;
+
+                # An add_header in a location stops nginx from applying the ones set in conf.d/01-sudo-nginx-security.conf
+                # to it, so the ones a file or an API answer needs are repeated here. Keep them the same as in that file.
+                add_header X-Frame-Options "SAMEORIGIN";
+                add_header Strict-Transport-Security "max-age=31536000; includeSubdomains; preload" always;
+                add_header X-Content-Type-Options "nosniff";
+
+                proxy_pass http://$DOMAIN;
+        }
+
         location /web/login {
                 proxy_redirect off;
                 limit_except GET POST { deny all; }
