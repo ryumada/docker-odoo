@@ -19,6 +19,21 @@ map "$http_origin##$host" $bad_origin {
         # "~^https:\/\/service\.app\.vulnersight\.com##" 0;
 }
 
+# ChronoFlow time tracker (Odoo timesheet sync) calls /jsonrpc from the browser with an Odoo API key.
+# Set to the Origin only when the request is /jsonrpc AND that origin is listed here, so no other path is opened.
+# Remove the lines of origins this server should not accept (localhost is for running ChronoFlow locally).
+map "$http_origin##$uri" $chrono_cors_origin {
+        default "";
+        "https://ryumada.github.io##/jsonrpc" $http_origin;
+        "http://localhost:8098##/jsonrpc"     $http_origin;
+}
+
+# Block an untrusted Origin, unless it is a ChronoFlow origin calling /jsonrpc
+map "$bad_origin##$chrono_cors_origin" $block_origin {
+        default 0;
+        "1##" 1;
+}
+
 server {
         listen 80;
         server_name $DOMAIN;
@@ -51,7 +66,7 @@ server {
         }
 
         # Stop and forbid if Origin header exists and is not allowed (untrusted cross-origin)
-        if ($bad_origin) {
+        if ($block_origin) {
                 return 403;
         }
 
@@ -127,6 +142,36 @@ server {
                 limit_req zone=limitwebdatabase burst=10 delay=2;
                 limit_req_status 444;
                 limit_conn addrwebdatabase 5;
+
+                proxy_pass http://$DOMAIN;
+        }
+
+        # JSON-RPC, with CORS for the origins listed in the $chrono_cors_origin map at the top of this file.
+        # Never add Access-Control-Allow-Credentials here: session cookies must not be usable cross-origin.
+        location = /jsonrpc {
+                # CORS preflight, answered by nginx
+                if ($request_method = OPTIONS) {
+                        add_header Access-Control-Allow-Origin  $chrono_cors_origin always;
+                        add_header Access-Control-Allow-Methods "POST, OPTIONS" always;
+                        add_header Access-Control-Allow-Headers "Content-Type" always;
+                        add_header Access-Control-Max-Age       86400 always;
+                        add_header Vary Origin always;
+                        return 204;
+                }
+
+                proxy_redirect off;
+                # OPTIONS must stay listed: a method outside limit_except never reaches the "if" above
+                limit_except POST OPTIONS { deny all; }
+
+                # nginx sends no header when $chrono_cors_origin is empty
+                add_header Access-Control-Allow-Origin $chrono_cors_origin always;
+                add_header Vary Origin always;
+
+                # An add_header in a location stops nginx from applying the ones set in conf.d/01-sudo-nginx-security.conf
+                # to it, so the ones a file or an API answer needs are repeated here. Keep them the same as in that file.
+                add_header X-Frame-Options "SAMEORIGIN";
+                add_header Strict-Transport-Security "max-age=31536000; includeSubdomains; preload" always;
+                add_header X-Content-Type-Options "nosniff";
 
                 proxy_pass http://$DOMAIN;
         }
