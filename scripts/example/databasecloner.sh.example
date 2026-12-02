@@ -468,7 +468,7 @@ function run_automated_pull_mode() {
 
     if [ ! -d "$local_target_filestore" ]; then
       local existing_seed_filestore
-      existing_seed_filestore=$(find "$local_filestore_base" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1 || true)
+      existing_seed_filestore=$(find "$local_filestore_base" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2- || true)
       if [ -n "$existing_seed_filestore" ] && [ -d "$existing_seed_filestore" ]; then
         log_info "Seeding filestore from existing local directory: $existing_seed_filestore..."
         cp -al "$existing_seed_filestore" "$local_target_filestore" 2>/dev/null || cp -r "$existing_seed_filestore" "$local_target_filestore" 2>/dev/null || true
