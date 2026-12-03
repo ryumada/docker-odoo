@@ -59,6 +59,7 @@ scripts/*
 !scripts/provision-cross-vps-ssh.sh
 !scripts/read-config-file.sh
 !scripts/read-drill-reports.sh
+!scripts/read-odoo-logs.sh
 !scripts/README.md
 !scripts/rename_project.sh
 !scripts/restore-snapshot.sh
