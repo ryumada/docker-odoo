@@ -782,6 +782,24 @@ function extract_odoo_version_info() {
   odoo_version_detect "$PATH_TO_ODOO"
 }
 
+# Detect Odoo datadir addons directory (/var/lib/odoo/<deployment_name>/addons/<odoo_version>)
+# and print its path if it contains at least one Odoo module (__manifest__.py or __openerp__.py).
+function detect_datadir_addons_dir() {
+  local service_name="${1:-${SERVICE_NAME:-}}"
+  local odoo_version="${2:-${MANIFEST_MAJOR_VERSION:-}}"
+  local datadir_root="${3:-${ODOO_DATADIR_ROOT:-/var/lib/odoo}}"
+  [ -n "$service_name" ] && [ -n "$odoo_version" ] || return 1
+
+  local addons_dir="$datadir_root/$service_name/addons/$odoo_version"
+  [ -d "$addons_dir" ] || return 1
+
+  if [ -n "$(find -L "$addons_dir" -mindepth 2 -maxdepth 2 \( -name "__manifest__.py" -o -name "__openerp__.py" \) -print -quit 2>/dev/null)" ]; then
+    echo "$addons_dir"
+    return 0
+  fi
+  return 1
+}
+
 # Queue shared by every snapshot on a host (and on the Secondary VPS). Files: /tmp/odoo-backup-system.queue.*
 readonly SNAPSHOT_QUEUE_NAME="odoo-backup-system"
 # Fallback when SNAPSHOT_QUEUE_TIMEOUT is missing/invalid in .env (keep in sync with .env.example)
@@ -1036,6 +1054,12 @@ function run_remote_snapshot() {
         fi
       fi
     done
+  fi
+
+  local datadir_addons_dir=""
+  if datadir_addons_dir=$(detect_datadir_addons_dir); then
+    log_info "Syncing datadir addons directory to Secondary VPS: $datadir_addons_dir"
+    files_to_sync+=("${ODOO_DATADIR_ROOT:-/var/lib/odoo}/$SERVICE_NAME/./addons/$MANIFEST_MAJOR_VERSION")
   fi
 
   remote_sync -azR "${files_to_sync[@]}" "$user@$host:$remote_staging/"
@@ -1522,6 +1546,12 @@ EOF
         fi
       fi
     done
+  fi
+
+  local datadir_addons_dir=""
+  if datadir_addons_dir=$(detect_datadir_addons_dir); then
+    log_info "Adding datadir addons directory to snapshot archive: $datadir_addons_dir"
+    files_dirs_to_tar+=("-C" "${ODOO_DATADIR_ROOT:-/var/lib/odoo}/$SERVICE_NAME" "addons/$MANIFEST_MAJOR_VERSION")
   fi
 
   areYouReallySure "$TAR_FILE_PATH" "$ASK_TO_REPLACE_EXISTING_SNAPSHOT"

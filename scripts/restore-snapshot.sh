@@ -492,6 +492,9 @@ function restoreOdooData() {
     chown -R odoo:odoo "/var/lib/odoo/$SERVICE_NAME" 2>/dev/null || true
   fi
 
+  # Restore datadir addons (e.g. /var/lib/odoo/$SERVICE_NAME/addons/<odoo_version>) if present
+  restore_datadir_addons
+
   # Restore database. Nothing is hidden: each step fails with PostgreSQL's own message, and the
   # full log is kept in $ODOO_TMP_DIR when anything went wrong.
   local db="$ODOO_DATABASE_NAME_PRD" restore_log rc=0
@@ -522,6 +525,35 @@ function restoreOdooData() {
   [ -s "$restore_log" ] || rm -f "$restore_log"
   log_success "Database $db restored successfully ($installed installed modules)."
   return 0
+}
+
+function restore_datadir_addons() {
+  local datadir_root="${1:-${ODOO_DATADIR_ROOT:-/var/lib/odoo}}"
+  local addons_source=""
+  if [ -d "$TEMP_DIR/addons" ]; then
+    addons_source="$TEMP_DIR/addons"
+  elif [ -d "$TEMP_DIR/$TAR_PROJECT_ROOT/addons" ]; then
+    addons_source="$TEMP_DIR/$TAR_PROJECT_ROOT/addons"
+  elif [ -d "$TEMP_DIR/var/lib/odoo/$SERVICE_NAME/addons" ]; then
+    addons_source="$TEMP_DIR/var/lib/odoo/$SERVICE_NAME/addons"
+  fi
+
+  [ -n "$addons_source" ] && [ -d "$addons_source" ] || return 0
+
+  local ver_dir ver_name target_addons_ver restored=false
+  for ver_dir in "$addons_source"/*/; do
+    [ -d "$ver_dir" ] || continue
+    ver_name=$(basename "$ver_dir")
+    target_addons_ver="$datadir_root/$SERVICE_NAME/addons/$ver_name"
+    log_info "Restoring datadir addons to $target_addons_ver..."
+    rm -rf "$target_addons_ver"
+    mkdir -p "$(dirname "$target_addons_ver")"
+    mv "$ver_dir" "$target_addons_ver"
+    restored=true
+  done
+  if [ "$restored" = true ]; then
+    chown -R odoo:odoo "$datadir_root/$SERVICE_NAME" 2>/dev/null || true
+  fi
 }
 
 function recreate_database() {
@@ -892,7 +924,7 @@ for m in tarfile.open(fileobj=sys.stdin.buffer, mode="r|*"):
     rel = name[len(prefix) + 1:] if prefix and name.startswith(prefix + "/") else name
     parts = rel.split("/")
     base = parts[-1]
-    if (parts[0] in ("git", "odoo-base") and len(parts) > 1) or "filestore" in parts \
+    if (parts[0] in ("git", "odoo-base", "addons") and len(parts) > 1) or "filestore" in parts \
             or base in core or fnmatch.fnmatch(base, "backupdata*.zip") \
             or (base.endswith(".sql") and len(parts) <= 4):
         picked.append(name)
