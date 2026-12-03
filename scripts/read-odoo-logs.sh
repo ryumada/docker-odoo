@@ -206,6 +206,7 @@ def cmd_tail(paths, args):
             new_offset = f.tell()
         text = data.decode('utf-8', errors='replace')
         lines = [ln for ln in text.splitlines() if filter_line(ln, args.level, args.query)]
+        actual_start = start_pos
     else:
         rotated = args.inode is not None and (args.inode != cur_inode or (args.offset is not None and args.offset > cur_size))
         start_pos = max(0, cur_size - args.max_bytes)
@@ -213,10 +214,14 @@ def cmd_tail(paths, args):
             f.seek(start_pos)
             if start_pos > 0:
                 f.readline()  # align to next full line
+            actual_start = f.tell()
             data = f.read(args.max_bytes)
             new_offset = f.tell()
         lines = [ln for ln in data.decode('utf-8', errors='replace').splitlines() if filter_line(ln, args.level, args.query)]
         if len(lines) > args.lines:
+            # Approximate start_offset if truncated to last N lines
+            kept_bytes = sum(len(ln.encode('utf-8')) + 1 for ln in lines[-args.lines:])
+            actual_start = max(actual_start, new_offset - kept_bytes)
             lines = lines[-args.lines:]
 
     return {
@@ -225,8 +230,45 @@ def cmd_tail(paths, args):
         'lines': lines,
         'inode': cur_inode,
         'offset': new_offset,
+        'start_offset': actual_start,
+        'has_older': actual_start > 0,
         'size_bytes': cur_size,
         'rotated': rotated,
+    }
+
+
+def cmd_tail_before(paths, args):
+    if args.source == 'docker':
+        return {'schema': SCHEMA_VERSION, 'source': 'docker', 'lines': [], 'start_offset': 0, 'has_older': False}
+    filepath = paths[args.source]['active']
+    if not os.path.isfile(filepath):
+        return {'schema': SCHEMA_VERSION, 'source': args.source, 'lines': [], 'start_offset': 0, 'has_older': False}
+
+    before_offset = max(0, args.before_offset)
+    if before_offset == 0:
+        return {'schema': SCHEMA_VERSION, 'source': args.source, 'lines': [], 'start_offset': 0, 'has_older': False}
+
+    start_pos = max(0, before_offset - args.max_bytes)
+    with open(filepath, 'rb') as f:
+        f.seek(start_pos)
+        if start_pos > 0:
+            f.readline()  # align to next full line
+        actual_start = f.tell()
+        to_read = max(0, before_offset - actual_start)
+        data = f.read(to_read)
+
+    lines = [ln for ln in data.decode('utf-8', errors='replace').splitlines() if filter_line(ln, args.level, args.query)]
+    if len(lines) > args.lines:
+        kept_bytes = sum(len(ln.encode('utf-8')) + 1 for ln in lines[-args.lines:])
+        actual_start = max(actual_start, before_offset - kept_bytes)
+        lines = lines[-args.lines:]
+
+    return {
+        'schema': SCHEMA_VERSION,
+        'source': args.source,
+        'lines': lines,
+        'start_offset': actual_start,
+        'has_older': actual_start > 0,
     }
 
 
@@ -453,6 +495,14 @@ def main():
     p_tail.add_argument('--query', default=None)
     p_tail.add_argument('--since', default=None)
 
+    p_before = sub.add_parser('tail-before')
+    p_before.add_argument('--source', choices=['odoo', 'docker', 'utility'], default='odoo')
+    p_before.add_argument('--before-offset', type=int, required=True)
+    p_before.add_argument('--lines', type=int, default=200)
+    p_before.add_argument('--max-bytes', type=int, default=262144)
+    p_before.add_argument('--level', default=None)
+    p_before.add_argument('--query', default=None)
+
     p_hist = sub.add_parser('read-history')
     p_hist.add_argument('--source', choices=['odoo', 'utility'], default='odoo')
     p_hist.add_argument('--file', required=True)
@@ -480,6 +530,8 @@ def main():
         out = cmd_list(paths, args)
     elif args.cmd == 'tail':
         out = cmd_tail(paths, args)
+    elif args.cmd == 'tail-before':
+        out = cmd_tail_before(paths, args)
     elif args.cmd == 'read-history':
         out = cmd_read_history(paths, args)
     elif args.cmd == 'stream-download':
