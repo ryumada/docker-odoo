@@ -65,11 +65,18 @@ check_deployment_lock() {
   locked_lower=$(printf '%s' "$locked_raw" | tr '[:upper:]' '[:lower:]')
   case "$locked_lower" in
     y|yes|true|1|on)
-      local reason by at msg
-      reason=$(_read_env_var "$env_file" "DEPLOYMENT_LOCK_REASON")
+      local mode_raw mode_lower reason by at msg actor
+      mode_raw=$(_read_env_var "$env_file" "DEPLOYMENT_LOCK_MODE")
+      mode_lower=$(printf '%s' "${mode_raw:-all}" | tr '[:upper:]' '[:lower:]')
       by=$(_read_env_var "$env_file" "DEPLOYMENT_LOCKED_BY")
+      actor="${DEPCON_LOCK_ACTOR:-}"
+      if [ "$mode_lower" = "others" ] && [ -n "$by" ] && [ -n "$actor" ] && [ "$actor" = "$by" ]; then
+        return 0
+      fi
+      reason=$(_read_env_var "$env_file" "DEPLOYMENT_LOCK_REASON")
       at=$(_read_env_var "$env_file" "DEPLOYMENT_LOCKED_AT")
       msg="Deployment is locked (DEPLOYMENT_LOCKED=Y)."
+      [ "$mode_lower" = "others" ] && msg="Deployment is locked for others (DEPLOYMENT_LOCK_MODE=others)."
       [ -n "$by" ] && msg="$msg Locked by: $by."
       [ -n "$reason" ] && msg="$msg Reason: $reason."
       [ -n "$at" ] && msg="$msg Locked at: $at."
