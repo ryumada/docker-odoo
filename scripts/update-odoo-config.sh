@@ -152,9 +152,9 @@ log_success "Odoo configuration file has been updated."
 # Restart running odoo container so it picks up the updated bind-mounted conf/odoo.conf
 COMPOSE_FILE="$PATH_TO_ODOO/docker-compose.yml"
 if [ -f "$COMPOSE_FILE" ]; then
-  if sudo -u "$ODOO_LINUX_USER" docker compose -f "$COMPOSE_FILE" ps --status running --services 2>/dev/null | grep -qx "odoo"; then
+  if sudo -u "$REPOSITORY_OWNER" docker compose -f "$COMPOSE_FILE" ps --status running --services 2>/dev/null | grep -qx "odoo"; then
     log_info "Restarting 'odoo' container to apply updated odoo.conf..."
-    sudo -u "$ODOO_LINUX_USER" docker compose -f "$COMPOSE_FILE" restart odoo
+    sudo -u "$REPOSITORY_OWNER" docker compose -f "$COMPOSE_FILE" restart odoo
     log_success "Odoo container restarted."
   fi
 fi
