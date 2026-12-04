@@ -190,6 +190,8 @@ function createOdooUtilitiesFromEntrypoint() {
   sed -i 's/: "${PORT:=8069}"/PORT="$(get_free_port 55000 60000)"/' "$odoo_utility_file"
   # shellcheck disable=SC2016
   sed -i 's/: "${GEVENT_PORT:=8072}"/GEVENT_PORT="$(get_free_port 50000 54999)"/' "$odoo_utility_file"
+  # Never block CLI utilities on debugpy (--wait-for-client) when DEBUG=Y in .env
+  sed -i 's/\[ "\$DEBUG" == "Y" \]/[ "N" == "Y" ]/' "$odoo_utility_file"
 
   # Use a temporary file and a "Here Document" to avoid complex sed escaping
   temp_header_file=$(mktemp)

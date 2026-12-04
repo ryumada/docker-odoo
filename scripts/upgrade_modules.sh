@@ -134,10 +134,10 @@ trap cleanup_temp_files EXIT
 MODULE_UPDATE_ERROR=false
 set +e
 if [ "$JSON_MODE" = "true" ]; then
-    sudo -u "$CURRENT_DIR_USER" docker compose -f "$COMPOSE_FILE" exec -T odoo odoo-module-upgrade "$TARGET_DB" --update="$MODULES_TO_UPDATE" 2>&1 | tee "$TEMP_UPDATE_LOG" >&2
+    sudo -u "$CURRENT_DIR_USER" docker compose -f "$COMPOSE_FILE" exec -T -e DEBUG=N odoo odoo-module-upgrade "$TARGET_DB" --update="$MODULES_TO_UPDATE" 2>&1 | tee "$TEMP_UPDATE_LOG" >&2
     UPDATE_EXIT=${PIPESTATUS[0]}
 else
-    sudo -u "$CURRENT_DIR_USER" docker compose -f "$COMPOSE_FILE" exec -T odoo odoo-module-upgrade "$TARGET_DB" --update="$MODULES_TO_UPDATE" 2>&1 | tee "$TEMP_UPDATE_LOG"
+    sudo -u "$CURRENT_DIR_USER" docker compose -f "$COMPOSE_FILE" exec -T -e DEBUG=N odoo odoo-module-upgrade "$TARGET_DB" --update="$MODULES_TO_UPDATE" 2>&1 | tee "$TEMP_UPDATE_LOG"
     UPDATE_EXIT=${PIPESTATUS[0]}
 fi
 set -e
@@ -166,18 +166,16 @@ if [ "$JSON_MODE" = "true" ]; then
         FIRST_MODULE=0
     done
     echo ""
+    echo "  ],"
     if [ "$MODULE_UPDATE_ERROR" = "true" ]; then
-        echo "  ],"
         echo "  \"error\": true,"
-        if command -v python3 >/dev/null 2>&1; then
-            JSON_SAFE_LOG=$(python3 -c 'import json, sys; print(json.dumps(sys.stdin.read()))' <<< "$UPDATE_OUTPUT")
-        else
-            ESCAPED=$(echo "$UPDATE_OUTPUT" | sed 's/\\/\\\\/g' | sed 's/"/\\"/g' | awk '{printf "%s\\n", $0}' | sed 's/\\n$//')
-            JSON_SAFE_LOG="\"$ESCAPED\""
-        fi
-        echo "  \"module_upgrade_log\": $JSON_SAFE_LOG"
-    else
-        echo "  ]"
     fi
+    if command -v python3 >/dev/null 2>&1; then
+        JSON_SAFE_LOG=$(python3 -c 'import json, sys; print(json.dumps(sys.stdin.read()))' <<< "$UPDATE_OUTPUT")
+    else
+        ESCAPED=$(echo "$UPDATE_OUTPUT" | sed 's/\\/\\\\/g' | sed 's/"/\\"/g' | awk '{printf "%s\\n", $0}' | sed 's/\\n$//')
+        JSON_SAFE_LOG="\"$ESCAPED\""
+    fi
+    echo "  \"module_upgrade_log\": $JSON_SAFE_LOG"
     echo "}"
 fi
