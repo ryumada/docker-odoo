@@ -52,3 +52,14 @@ else
 fi
 
 echo "Successfully saved $CLEAN_NAME"
+
+# Restart running odoo container when mounted config/dependency files change
+if [ "$CLEAN_NAME" = "odoo.conf" ] || [ "$CLEAN_NAME" = "requirements.txt" ]; then
+    COMPOSE_FILE="$PATH_TO_ODOO/docker-compose.yml"
+    if [ -f "$COMPOSE_FILE" ]; then
+        if sudo -H -u "$REPOSITORY_OWNER" docker compose -f "$COMPOSE_FILE" ps --status running --services 2>/dev/null | grep -qx "odoo"; then
+            sudo -H -u "$REPOSITORY_OWNER" docker compose -f "$COMPOSE_FILE" restart odoo >/dev/null 2>&1 || true
+            echo "Restarted running 'odoo' container to apply $CLEAN_NAME changes."
+        fi
+    fi
+fi
