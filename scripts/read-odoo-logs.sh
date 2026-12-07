@@ -26,6 +26,13 @@ FILENAME_RE = re.compile(r'^[A-Za-z0-9._-]+$')
 ODOO_LOG_LINE_RE = re.compile(
     r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3})\s+(\d+)\s+(DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+(\S+)\s+([^:]+):\s*(.*)$'
 )
+TIMESTAMP_LINE_RE = re.compile(
+    r'^\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]?(?:\s|$)'
+)
+DOCKER_TS_PREFIX_RE = re.compile(
+    r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+'
+)
+MAX_SNIPPET_CHARS = 65536
 NORMALIZE_PATTERNS = [
     (re.compile(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b', re.I), '<UUID>'),
     (re.compile(r'0x[0-9a-fA-F]+'), '<ADDR>'),
@@ -101,15 +108,57 @@ def open_log_lines(filepath):
     return open(filepath, 'r', encoding='utf-8', errors='replace')
 
 
-def filter_line(line, level=None, query=None):
+def is_log_entry_start(line, source='odoo'):
+    if source == 'docker':
+        line = DOCKER_TS_PREFIX_RE.sub('', line, count=1)
+    return bool(TIMESTAMP_LINE_RE.match(line))
+
+
+def line_matches_level(line, lvl, source='odoo'):
+    if f' {lvl} ' in line or line.startswith(lvl):
+        return True
+    if source == 'docker':
+        inner = DOCKER_TS_PREFIX_RE.sub('', line, count=1)
+        if f' {lvl} ' in inner or inner.startswith(lvl):
+            return True
+    return False
+
+
+def block_matches(block, level=None, query=None, source='odoo'):
+    if not block:
+        return False
     if level and level.upper() != 'ALL':
         lvl = level.upper()
-        if f' {lvl} ' not in line and not line.startswith(lvl):
-            return False
+        if is_log_entry_start(block[0], source=source):
+            if not line_matches_level(block[0], lvl, source=source):
+                return False
+        else:
+            if not any(line_matches_level(ln, lvl, source=source) for ln in block):
+                return False
     if query:
-        if query.lower() not in line.lower():
+        q = query.lower()
+        if not any(q in ln.lower() for ln in block):
             return False
     return True
+
+
+def filter_lines_by_block(lines, level=None, query=None, source='odoo'):
+    has_level = bool(level and level.upper() != 'ALL')
+    if not has_level and not query:
+        return list(lines)
+
+    out = []
+    current_block = []
+    for line in lines:
+        if is_log_entry_start(line, source=source):
+            if block_matches(current_block, level, query, source=source):
+                out.extend(current_block)
+            current_block = [line]
+        else:
+            current_block.append(line)
+    if block_matches(current_block, level, query, source=source):
+        out.extend(current_block)
+    return out
 
 
 def cmd_list(paths, args):
@@ -165,7 +214,7 @@ def cmd_tail(paths, args):
         cmd.append(paths['container_name'])
         proc = subprocess.run(cmd, capture_output=True, text=True, errors='replace', timeout=15)
         raw = (proc.stdout or '') + (proc.stderr or '')
-        lines = [ln for ln in raw.splitlines() if filter_line(ln, args.level, args.query)]
+        lines = filter_lines_by_block(raw.splitlines(), args.level, args.query, source='docker')
         if len(lines) > args.lines:
             lines = lines[-args.lines:]
         return {
@@ -204,8 +253,33 @@ def cmd_tail(paths, args):
             f.seek(start_pos)
             data = f.read(args.max_bytes)
             new_offset = f.tell()
-        text = data.decode('utf-8', errors='replace')
-        lines = [ln for ln in text.splitlines() if filter_line(ln, args.level, args.query)]
+            raw_lines = data.decode('utf-8', errors='replace').splitlines()
+            has_filter = bool((args.level and args.level.upper() != 'ALL') or args.query)
+            if has_filter and start_pos > 0 and raw_lines and not is_log_entry_start(raw_lines[0], source=args.source):
+                peek_start = max(0, start_pos - 32768)
+                f.seek(peek_start)
+                if peek_start > 0:
+                    f.readline()
+                peek_len = max(0, start_pos - f.tell())
+                peek_lines = f.read(peek_len).decode('utf-8', errors='replace').splitlines()
+                prev_block = []
+                for pl in peek_lines:
+                    if is_log_entry_start(pl, source=args.source):
+                        prev_block = [pl]
+                    elif prev_block:
+                        prev_block.append(pl)
+                first_ts_idx = next(
+                    (i for i, ln in enumerate(raw_lines) if is_log_entry_start(ln, source=args.source)),
+                    len(raw_lines),
+                )
+                leading = raw_lines[:first_ts_idx]
+                rest = raw_lines[first_ts_idx:]
+                lines = []
+                if prev_block and block_matches(prev_block + leading, args.level, args.query, source=args.source):
+                    lines.extend(leading)
+                lines.extend(filter_lines_by_block(rest, args.level, args.query, source=args.source))
+            else:
+                lines = filter_lines_by_block(raw_lines, args.level, args.query, source=args.source)
         actual_start = start_pos
     else:
         rotated = args.inode is not None and (args.inode != cur_inode or (args.offset is not None and args.offset > cur_size))
@@ -217,7 +291,12 @@ def cmd_tail(paths, args):
             actual_start = f.tell()
             data = f.read(args.max_bytes)
             new_offset = f.tell()
-        lines = [ln for ln in data.decode('utf-8', errors='replace').splitlines() if filter_line(ln, args.level, args.query)]
+        lines = filter_lines_by_block(
+            data.decode('utf-8', errors='replace').splitlines(),
+            args.level,
+            args.query,
+            source=args.source,
+        )
         if len(lines) > args.lines:
             # Approximate start_offset if truncated to last N lines
             kept_bytes = sum(len(ln.encode('utf-8')) + 1 for ln in lines[-args.lines:])
@@ -257,7 +336,12 @@ def cmd_tail_before(paths, args):
         to_read = max(0, before_offset - actual_start)
         data = f.read(to_read)
 
-    lines = [ln for ln in data.decode('utf-8', errors='replace').splitlines() if filter_line(ln, args.level, args.query)]
+    lines = filter_lines_by_block(
+        data.decode('utf-8', errors='replace').splitlines(),
+        args.level,
+        args.query,
+        source=args.source,
+    )
     if len(lines) > args.lines:
         kept_bytes = sum(len(ln.encode('utf-8')) + 1 for ln in lines[-args.lines:])
         actual_start = max(actual_start, before_offset - kept_bytes)
@@ -290,14 +374,38 @@ def cmd_read_history(paths, args):
 
     matched = []
     total_matched = 0
+    has_filter = bool((args.level and args.level.upper() != 'ALL') or args.query)
+
+    def emit_block(blk):
+        nonlocal total_matched
+        if not blk:
+            return
+        if block_matches(blk, args.level, args.query, source=args.source):
+            for bline in blk:
+                if start_idx <= total_matched < end_idx:
+                    matched.append(bline)
+                total_matched += 1
+
     with open_log_lines(filepath) as f:
-        for line in f:
-            line = line.rstrip('\n')
-            if not filter_line(line, args.level, args.query):
-                continue
-            if start_idx <= total_matched < end_idx:
-                matched.append(line)
-            total_matched += 1
+        if not has_filter:
+            for line in f:
+                line = line.rstrip('\n')
+                if start_idx <= total_matched < end_idx:
+                    matched.append(line)
+                total_matched += 1
+        else:
+            current_block = []
+            for raw_line in f:
+                line = raw_line.rstrip('\n')
+                if is_log_entry_start(line, source=args.source):
+                    emit_block(current_block)
+                    current_block = [line]
+                else:
+                    current_block.append(line)
+                    if len(current_block) >= 10000:
+                        emit_block(current_block)
+                        current_block = []
+            emit_block(current_block)
 
     return {
         'schema': SCHEMA_VERSION,
@@ -433,7 +541,7 @@ def cmd_scan_errors(paths, args):
                 'severity': blk['severity'],
                 'logger': blk['logger'],
                 'title': blk['message'][:180],
-                'snippet': full_text[:8192],
+                'snippet': full_text[:MAX_SNIPPET_CHARS],
                 'count': 1,
                 'first_ts': blk['ts'],
                 'last_ts': blk['ts'],
@@ -441,7 +549,7 @@ def cmd_scan_errors(paths, args):
         else:
             entry['count'] += 1
             entry['last_ts'] = blk['ts']
-            entry['snippet'] = full_text[:8192]
+            entry['snippet'] = full_text[:MAX_SNIPPET_CHARS]
 
     for line in text.splitlines():
         m = ODOO_LOG_LINE_RE.match(line)
@@ -462,9 +570,11 @@ def cmd_scan_errors(paths, args):
                     'message': msg,
                     'lines': [line],
                 }
+        elif is_log_entry_start(line, source='odoo'):
+            flush_block(current_block)
+            current_block = None
         elif current_block is not None:
-            if len(current_block['lines']) < 80:
-                current_block['lines'].append(line)
+            current_block['lines'].append(line)
 
     flush_block(current_block)
 
