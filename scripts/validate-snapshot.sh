@@ -106,7 +106,7 @@ own_path() {
 prepare_dirs() {
   mkdir -p "$VALIDATOR_DIR/reports" "$@" || return 1
   chmod 700 "$VALIDATOR_DIR" 2>/dev/null
-  own_path "$VALIDATOR_DIR" "$VALIDATOR_DIR/reports" "$VALIDATOR_DIR/runs"
+  own_path "$VALIDATOR_DIR" "$VALIDATOR_DIR/reports"
   [ -z "$DIR_FALLBACK" ] || log_warn "Reports go to $VALIDATOR_DIR because $(id -un) is not $DEPLOY_OWNER (the owner of this deployment). Run as $DEPLOY_OWNER or with sudo to keep them in $OWNER_HOME/.odoo-validator."
   DIR_FALLBACK=""
 }
@@ -530,6 +530,35 @@ if [ -n "$SNAPSHOT_REMOTE_HOST" ] && [ "$LOCAL_ONLY" != true ]; then
   run_remote_drill
 fi
 
+# Temporary runs and git/image cache belong to SNAPSHOT_REMOTE_USER when configured
+# (strictly required to exist locally), or DEPLOY_OWNER by default; DEPLOY_OWNER's
+# .odoo-validator directory is kept for reports only when SNAPSHOT_REMOTE_USER differs.
+if [ -n "$SNAPSHOT_REMOTE_USER" ]; then
+  if ! id "$SNAPSHOT_REMOTE_USER" >/dev/null 2>&1; then
+    log_error "SNAPSHOT_REMOTE_USER '$SNAPSHOT_REMOTE_USER' does not exist on this host."
+    exit 3
+  fi
+  WORK_USER="$SNAPSHOT_REMOTE_USER"
+else
+  WORK_USER="${DEPLOY_OWNER:-$(id -un)}"
+fi
+WORK_USER_HOME=$(getent passwd "$WORK_USER" 2>/dev/null | cut -d: -f6)
+if [ -n "$SNAPSHOT_REMOTE_USER" ] && [ "$(id -u)" != 0 ] && [ "$(id -un)" != "$WORK_USER" ]; then
+  log_error "SNAPSHOT_REMOTE_USER is '$WORK_USER', but running as '$(id -un)'. Run as $WORK_USER or with sudo."
+  exit 3
+fi
+if [ -n "$(cfg VALIDATOR_WORK_DIR "")" ]; then
+  WORK_BASE="$VALIDATOR_DIR"
+elif [ -n "$WORK_USER_HOME" ] && [ -d "$WORK_USER_HOME" ] && { [ "$(id -u)" = 0 ] || [ "$(id -un)" = "$WORK_USER" ]; }; then
+  WORK_BASE="$WORK_USER_HOME/.odoo-validator"
+else
+  WORK_BASE="$VALIDATOR_DIR"
+fi
+own_work_path() {
+  [ "$(id -u)" = 0 ] && [ -n "$WORK_USER" ] && [ "$WORK_USER" != root ] || return 0
+  local f; for f in "$@"; do [ -e "$f" ] && chown -h "$WORK_USER": "$f" 2>/dev/null; done; return 0
+}
+
 if [ "$VALIDATOR_PG_CPUS" = auto ]; then
   # Half of this host's cores (at least 1), so a drill never takes every CPU from snapshots
   VALIDATOR_PG_CPUS=$(( $(nproc 2>/dev/null || echo 2) / 2 ))
@@ -616,7 +645,7 @@ docker_preflight
 
 # --- Run state ---
 RUN_ID="$(date +"%Y%m%d-%H%M%S")-$$"
-WORK="$VALIDATOR_DIR/runs/$RUN_ID"
+WORK="$WORK_BASE/runs/$RUN_ID"
 DRILL_NAME="odoo-drill-$RUN_ID"
 PG_CONTAINER="$DRILL_NAME-pg"
 ODOO_CONTAINER="$DRILL_NAME-odoo"
@@ -637,8 +666,9 @@ CORE_SRC="tar" CORE_MEMBERS="" INNER_ZIP="" INNER_ZIP_MEMBER=""
 ODOO_VERSION="" MANIFEST_ODOO_VERSION="" PG_IMAGE="" WATCHDOG_PID="" CHILD_PID="" ABORT_REASON="" RESULT=""
 FAILED=0 ERRORS=0 WARNED=0 PUBLISHED="" DB_STATS="{}" PULL_WARNING=""
 
-prepare_dirs "$VALIDATOR_DIR/runs" && mkdir -p "$WORK" || { log_error "Cannot create $WORK"; exit 3; }
-chmod 700 "$VALIDATOR_DIR" "$VALIDATOR_DIR/runs" "$WORK" 2>/dev/null || true
+prepare_dirs && mkdir -p "$WORK_BASE/runs" "$WORK" || { log_error "Cannot create $WORK"; exit 3; }
+chmod 700 "$WORK_BASE" "$WORK_BASE/runs" "$WORK" 2>/dev/null || true
+own_work_path "$WORK_BASE" "$WORK_BASE/runs" "$WORK"
 : > "$STAGES_FILE"
 
 redact() {
@@ -839,7 +869,7 @@ DOCKER_ROOT=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null)
 [ -d "$DOCKER_ROOT" ] || DOCKER_ROOT="/var/lib/docker"
 # The reserve keeps room for snapshots: VALIDATOR_DISK_RESERVE_GB, or more when a remote snapshot staged on
 # this disk recently needed more (its ~/.odoo-snapshots/<service>/stats.json, written by the snapshot tool)
-RESERVE_INFO=$(snap_disk_reserve_bytes "$VALIDATOR_DISK_RESERVE_GB" "$HOME/.odoo-snapshots" "$VALIDATOR_DIR" "$DOCKER_ROOT")
+RESERVE_INFO=$(snap_disk_reserve_bytes "$VALIDATOR_DISK_RESERVE_GB" "$HOME/.odoo-snapshots" "$WORK_BASE" "$DOCKER_ROOT")
 RESERVE_BYTES=${RESERVE_INFO%% *}
 RESERVE_FROM=${RESERVE_INFO#* }
 case "$RESERVE_FROM" in
@@ -1015,7 +1045,7 @@ sweep_leftovers() {
     owner_alive "$run" && continue
     docker network rm "$name" >/dev/null 2>&1
   done < <(docker network ls --filter label=odoo-drill --format '{{.Name}} {{.Label "odoo-drill"}}' 2>/dev/null)
-  for d in "$VALIDATOR_DIR"/runs/*; do
+  for d in "$WORK_BASE"/runs/*; do
     [ -d "$d" ] && [ "$d" != "$WORK" ] && [ ! -e "$d/.keep" ] || continue
     owner_alive "$(basename "$d")" && continue
     rm -rf "$d" 2>/dev/null
@@ -1325,11 +1355,18 @@ PY
 # git_hashes.json comes from the archive: never let its values reach git as options, and only
 # allow the transports production uses (VALIDATOR_GIT_ALLOW_PROTOCOL, default https:ssh).
 VALIDATOR_GIT_USER=""
-if [ "$(id -u)" = 0 ] && [ -n "$SNAPSHOT_REMOTE_USER" ] && [ "$SNAPSHOT_REMOTE_USER" != root ] && id "$SNAPSHOT_REMOTE_USER" >/dev/null 2>&1; then
-  VALIDATOR_GIT_USER="$SNAPSHOT_REMOTE_USER"
+if [ "$(id -u)" = 0 ] && [ -n "$WORK_USER" ] && [ "$WORK_USER" != root ]; then
+  VALIDATOR_GIT_USER="$WORK_USER"
 fi
 valid_commit() { [[ "$1" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; }
 valid_remote() { [ -n "$1" ] && [[ "$1" != -* ]] && [[ "$1" != *[[:space:][:cntrl:]]* ]]; }
+git_as_user() {
+  if [ -n "$VALIDATOR_GIT_USER" ]; then
+    ( cd /tmp && sudo -u "$VALIDATOR_GIT_USER" -H git "$@" )
+  else
+    git "$@"
+  fi
+}
 git_safe() {
   if [ -n "$VALIDATOR_GIT_USER" ]; then
     ( cd /tmp && sudo -u "$VALIDATOR_GIT_USER" -H env \
@@ -1966,8 +2003,9 @@ stage_image() {
   fi
 
   # Keep this image and the one the previous drill of this deployment used; remove older ones
-  mkdir -p "$VALIDATOR_DIR/cache" 2>/dev/null
-  local last_file="$VALIDATOR_DIR/cache/image-$(basename "$repo")"
+  mkdir -p "$WORK_BASE/cache" 2>/dev/null
+  own_work_path "$WORK_BASE/cache"
+  local last_file="$WORK_BASE/cache/image-$(basename "$repo")"
   prev=$(cat "$last_file" 2>/dev/null)
   if [ "$prev" != "$BOOT_IMAGE" ]; then
     while read -r a; do
@@ -1989,7 +2027,11 @@ stage_code() {
   dest="$BOOT_DIR/code"
   ( umask 022; mkdir -p "$dest" ) || { record_stage "code" "error" "$(since "$t0")" "Cannot create $dest"; return 1; }
   chmod 755 "$dest"
-  mkdir -p "$VALIDATOR_DIR/cache/git" && chmod 700 "$VALIDATOR_DIR/cache" "$VALIDATOR_DIR/cache/git" 2>/dev/null
+  own_work_path "$BOOT_DIR" "$dest"
+  mkdir -p "$WORK_BASE/cache/git" && chmod 700 "$WORK_BASE/cache" "$WORK_BASE/cache/git" 2>/dev/null
+  if [ -n "$VALIDATOR_GIT_USER" ]; then
+    chown -R "$VALIDATOR_GIT_USER": "$WORK_BASE/cache" 2>/dev/null || true
+  fi
   while IFS=$'\t' read -r kind rel remote commit; do
     [ -n "$rel" ] || continue
     if ! safe_rel "$rel"; then problems+=("$rel: not a safe relative path, skipped"); continue; fi
@@ -2004,36 +2046,32 @@ stage_code() {
       continue
     fi
     valid_remote "$remote" && valid_commit "$commit" || { problems+=("$rel: no usable remote or commit"); continue; }
-    cache="$VALIDATOR_DIR/cache/git/$(printf '%s' "$remote" | sha256sum | cut -c1-24).git"
-    [ -d "$cache" ] || git init -q --bare "$cache" >/dev/null 2>&1
+    cache="$WORK_BASE/cache/git/$(printf '%s' "$remote" | sha256sum | cut -c1-24).git"
+    [ -d "$cache" ] || git_as_user init -q --bare "$cache" >/dev/null 2>&1
     log_info "[code] $rel: checking out ${commit:0:8}..."
-    if ! git -C "$cache" cat-file -e "$commit^{tree}" 2>/dev/null; then
-      if [ -n "$VALIDATOR_GIT_USER" ]; then
-        local fetch_tmp
-        fetch_tmp=$(mktemp -d "${TMPDIR:-/tmp}/odoo-drill-fetch.XXXXXX")
-        chmod 700 "$fetch_tmp" && chown -R "$VALIDATOR_GIT_USER": "$fetch_tmp"
-        ( cd /tmp && sudo -u "$VALIDATOR_GIT_USER" -H git init -q --bare "$fetch_tmp" ) >/dev/null 2>&1
-        if ! run_bg git_safe -C "$fetch_tmp" fetch -q --depth=1 -- "$remote" "$commit" >/dev/null 2>"$BOOT_DIR/fetch.err" \
-           || ! git -c safe.directory="$fetch_tmp" -C "$cache" fetch -q "$fetch_tmp" "$commit" >/dev/null 2>>"$BOOT_DIR/fetch.err"; then
-          rm -rf "$fetch_tmp"
-          problems+=("$rel: could not fetch ${commit:0:8} from $(redact "$remote"): $(head -c 200 "$BOOT_DIR/fetch.err" | tr '\n' ' ')")
-          continue
-        fi
-        rm -rf "$fetch_tmp"
-      elif ! run_bg git_safe -C "$cache" fetch -q --depth=1 -- "$remote" "$commit" >/dev/null 2>"$BOOT_DIR/fetch.err"; then
+    if ! git_as_user -C "$cache" cat-file -e "$commit^{tree}" 2>/dev/null; then
+      if ! run_bg git_safe -C "$cache" fetch -q --depth=1 -- "$remote" "$commit" >/dev/null 2>"$BOOT_DIR/fetch.err"; then
         problems+=("$rel: could not fetch ${commit:0:8} from $(redact "$remote"): $(head -c 200 "$BOOT_DIR/fetch.err" | tr '\n' ' ')")
         continue
       fi
     fi
-    git -C "$cache" update-ref "refs/drill/$(printf '%s' "$rel" | tr '/' '_')" "$commit" 2>/dev/null
-    if ( umask 022; mkdir -p "$dest/$rel" && GIT_INDEX_FILE="$BOOT_DIR/index.$n" git --git-dir="$cache" --work-tree="$dest/$rel" read-tree "$commit" \
-         && GIT_INDEX_FILE="$BOOT_DIR/index.$n" git --git-dir="$cache" --work-tree="$dest/$rel" checkout-index -a -f ) >/dev/null 2>"$BOOT_DIR/checkout.err"; then
+    git_as_user -C "$cache" update-ref "refs/drill/$(printf '%s' "$rel" | tr '/' '_')" "$commit" 2>/dev/null
+    if ( umask 022
+         if [ -n "$VALIDATOR_GIT_USER" ]; then
+           ( cd /tmp && sudo -u "$VALIDATOR_GIT_USER" -H mkdir -p "$dest/$rel" \
+             && sudo -u "$VALIDATOR_GIT_USER" -H env GIT_INDEX_FILE="$BOOT_DIR/index.$n" git --git-dir="$cache" --work-tree="$dest/$rel" read-tree "$commit" \
+             && sudo -u "$VALIDATOR_GIT_USER" -H env GIT_INDEX_FILE="$BOOT_DIR/index.$n" git --git-dir="$cache" --work-tree="$dest/$rel" checkout-index -a -f )
+         else
+           mkdir -p "$dest/$rel" \
+           && GIT_INDEX_FILE="$BOOT_DIR/index.$n" git --git-dir="$cache" --work-tree="$dest/$rel" read-tree "$commit" \
+           && GIT_INDEX_FILE="$BOOT_DIR/index.$n" git --git-dir="$cache" --work-tree="$dest/$rel" checkout-index -a -f
+         fi ) >/dev/null 2>"$BOOT_DIR/checkout.err"; then
       done_list+=("$rel: ${commit:0:8}")
     else
       problems+=("$rel: checkout of ${commit:0:8} failed: $(head -c 200 "$BOOT_DIR/checkout.err" | tr '\n' ' ')")
     fi
     rm -f "$BOOT_DIR/index.$n"
-    git -C "$cache" gc --auto -q >/dev/null 2>&1
+    git_as_user -C "$cache" gc --auto -q >/dev/null 2>&1
   done < "$WORK/repos.tsv"
   chmod -R a+rX "$dest" 2>/dev/null
   local details
