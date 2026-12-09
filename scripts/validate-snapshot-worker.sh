@@ -56,8 +56,8 @@ in .env, or empty while snapshots are on (ENABLE_SNAPSHOT); installed by ./setup
 drill is due, and does nothing otherwise.
 
   --status   Show the last drills, when the next one is due and what it would drill (nothing runs)
-  --force    Drill now, even when VALIDATOR_WORKER is off or no drill is due yet
-             (a snapshot the last drill already proved is still skipped)
+  --force    Drill now, even when VALIDATOR_WORKER is off, no drill is due yet,
+             or the newest snapshot was already proved
   -h, --help Show this help
 
 Settings (.env): VALIDATOR_WORKER (true/false; empty: on when ENABLE_SNAPSHOT is on), VALIDATOR_MIN_INTERVAL_HOURS
@@ -229,8 +229,10 @@ if [ "$rc" = 5 ]; then
     log_info "No snapshot of $SERVICE_NAME found to drill (no upload configured and no local archive in $LOCAL_SNAPSHOTS_DIR/$SERVICE_NAME/archives)."
     exit 0
   fi
-  log_info "A drill of $SERVICE_NAME is due: drilling $FALLBACK_DESC$([ -n "$PROVEN_SHA" ] && echo ", unless it is the one already proved")."
-  "$VALIDATOR" "${FALLBACK[@]}" --publish ${PROVEN_SHA:+--unless-checksum "$PROVEN_SHA"} </dev/null {LOCK_FD}<&-
+  unless_flag=()
+  [ "$FORCE" != true ] && [ -n "$PROVEN_SHA" ] && unless_flag=(--unless-checksum "$PROVEN_SHA")
+  log_info "A drill of $SERVICE_NAME is due: drilling $FALLBACK_DESC$([ ${#unless_flag[@]} -gt 0 ] && echo ", unless it is the one already proved")."
+  "$VALIDATOR" "${FALLBACK[@]}" --publish "${unless_flag[@]}" </dev/null {LOCK_FD}<&-
   rc=$?
 fi
 case "$rc" in

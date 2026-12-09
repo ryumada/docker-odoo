@@ -287,7 +287,7 @@ Checks, in order: checksum (`.sha256`), the whole archive decompresses, required
 # The drill worker (what its hourly cron runs): drills the newest snapshot when one is due
 ./scripts/validate-snapshot-worker.sh --status   # last drills, when the next is due, what it would drill
 ./scripts/validate-snapshot-worker.sh            # drill now if due
-./scripts/validate-snapshot-worker.sh --force    # drill now, due or not
+./scripts/validate-snapshot-worker.sh --force    # drill now, even if not due or already proved
 ```
 
 | Exit code | Meaning |

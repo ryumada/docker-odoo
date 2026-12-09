@@ -195,6 +195,11 @@ suite_worker() {
   wk force-off -- --force
   check_wk "--force also works with the worker off" 0
   check_eq "drilled too" "$b" "$(rj "$(wlatest)" 'r["source"]["ref"]')"
+  n=$(wreports)
+  wk force-same VALIDATOR_WORKER=true -- --force
+  check_wk "--force re-drills an already-proved snapshot" 0
+  check_eq "new report written" "$((n + 1))" "$(wreports)"
+  check_eq "same snapshot drilled again" "$b" "$(rj "$(wlatest)" 'r["source"]["ref"]')"
   age_reports 25
   b=$(local_put 20260801-000000)
   n=$(wreports)

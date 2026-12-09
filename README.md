@@ -384,7 +384,7 @@ Automatic drills are controlled by leaving `VALIDATOR_WORKER` and `SNAPSHOT_VALI
   ```bash
   ./scripts/validate-snapshot-worker.sh
   ```
-- **Force a drill immediately** (ignores `VALIDATOR_WORKER=false` and the interval, but still skips if the newest snapshot's SHA-256 was already proven):
+- **Force a drill immediately** (ignores `VALIDATOR_WORKER=false`, the interval, and `--unless-checksum` so it re-drills even if already proved):
   ```bash
   ./scripts/validate-snapshot-worker.sh --force
   ```
@@ -392,7 +392,7 @@ Automatic drills are controlled by leaving `VALIDATOR_WORKER` and `SNAPSHOT_VALI
   ```bash
   sudo ionice -c2 -n7 nice -n 19 /usr/local/sbin/validate-snapshot-worker-<service> --force >> /var/log/odoo/_utilities/validate-snapshot-<service>.log 2>&1 &
   ```
-- **Re-drill an already-proven snapshot** (bypassing `--unless-checksum`):
+- **Re-drill a specific source directly** (without the worker):
   ```bash
   ./scripts/validate-snapshot.sh --drive <service> --publish
   ```
