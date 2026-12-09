@@ -146,6 +146,10 @@ suite_boot() {
   check_eq "image warns: no requirements.txt in the snapshot" warn "$(stage_of "$VS_REPORT" image)"
   check "built with odoo-base's requirements.txt instead (as setup.sh does)" bash -c '[[ "$1" == *"built with odoo-base'"'"'s odoo-base/requirements.txt"* ]] && grep -q psycopg2 "$2"' _ "$(stage_of "$VS_REPORT" image message)" "$(ls -d "$T"/dl/builds/*/ | sort -V | tail -n 1)requirements.txt"
   check "addons_path is worked out from odoo-base" bash -c '[[ "$1" == *"no addons_path"* ]]' _ "$(boot_detail "$VS_REPORT" "['notes'][0]")"
+  vs bootdatadir -- --file "$(fx bootdatadir svc)"
+  check_rc "snapshot with datadir addons passes with Odoo booted" 0
+  check "datadir addons are mounted read-only at /var/lib/odoo-drill/addons" bash -c 'grep -q " /var/lib/odoo-drill/addons ro=1" "$1"' _ "$T/dl/mounts.log"
+  check_eq "datadir addons version dir is in addons_path" '["/opt/odoo/odoo-base/addons", "/opt/odoo/custom_addons", "/var/lib/odoo-drill/addons/17.0"]' "$(boot_detail "$VS_REPORT" '["addons_path"]')"
 
   tvs_section "boot: Odoo 11 (pre-15, SQL neutralize, Modules loaded. without Registry loaded in)"
   a=$(fx boot11 svc11)

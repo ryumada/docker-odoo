@@ -2073,6 +2073,18 @@ stage_code() {
     rm -f "$BOOT_DIR/index.$n"
     git_as_user -C "$cache" gc --auto -q >/dev/null 2>&1
   done < "$WORK/repos.tsv"
+  # Datadir addons (/var/lib/odoo/<service>/addons/<odoo_version>) stored in the snapshot as addons/<ver>/...
+  local datadir_addons_dir="$BOOT_DIR/datadir_addons"
+  awk -F'\t' 'index($2, "addons/") == 1 || index($2, "./addons/") == 1 {print $2}' "$WORK/members.tsv" > "$BOOT_DIR/members.datadir_addons"
+  if [ -s "$BOOT_DIR/members.datadir_addons" ]; then
+    ( umask 022; mkdir -p "$datadir_addons_dir" ) || { record_stage "code" "error" "$(since "$t0")" "Cannot create $datadir_addons_dir"; return 1; }
+    if ( umask 022; tar -xf "$AR" -I zstd -C "$datadir_addons_dir" --no-same-owner --no-same-permissions -T "$BOOT_DIR/members.datadir_addons" ) 2>/dev/null; then
+      chmod -R a+rX "$datadir_addons_dir" 2>/dev/null
+      done_list+=("addons (datadir): from the archive")
+    else
+      problems+=("addons (datadir): could not be taken out of the archive")
+    fi
+  fi
   chmod -R a+rX "$dest" 2>/dev/null
   local details
   details=$(python3 -c 'import json,sys; p=[x for x in sys.argv[2].split("\n") if x]; print(json.dumps({"message": "; ".join(p) if p else "code ready", "checked_out": [x for x in sys.argv[1].split("\n") if x], "problems": p}))' \
@@ -2139,6 +2151,18 @@ except Exception:
     [ -n "$d" ] || continue
     if [[ "$d" == /opt/odoo/* ]] && [ -d "$dest/${d#/opt/odoo/}" ]; then kept+=("$d"); else dropped+=("$d"); fi
   done
+  local datadir_addons="$BOOT_DIR/datadir_addons/addons" datadir_ver has_datadir_ver=false
+  if [ -d "$datadir_addons" ]; then
+    for datadir_ver in "$datadir_addons"/*/; do
+      [ -d "$datadir_ver" ] || continue
+      has_datadir_ver=true
+      kept+=("/var/lib/odoo-drill/addons/$(basename "${datadir_ver%/}")")
+    done
+    if [ "$has_datadir_ver" = true ]; then
+      MOUNTS+=(--mount "type=bind,src=$datadir_addons,dst=/var/lib/odoo-drill/addons,readonly")
+      LAYOUT_NOTES+=("datadir addons mounted from snapshot at /var/lib/odoo-drill/addons")
+    fi
+  fi
   ADDONS=$(IFS=,; echo "${kept[*]}")
   [ ${#dropped[@]} -gt 0 ] && LAYOUT_NOTES+=("addons_path entries not in the snapshot, left out: ${dropped[*]}")
   return 0

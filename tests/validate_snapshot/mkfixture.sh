@@ -124,6 +124,7 @@ EOF
     bootnoisy) echo "INSERT INTO public.ir_module_module (id, name, state, latest_version) VALUES (4, 'noisy', 'installed', '17.0.1.0');" ;;
     boothttp) echo "INSERT INTO public.ir_module_module (id, name, state, latest_version) VALUES (4, 'http500', 'installed', '17.0.1.0');" ;;
     bootcrash) echo "INSERT INTO public.ir_module_module (id, name, state, latest_version) VALUES (4, 'crash', 'installed', '17.0.1.0');" ;;
+    bootdatadir) echo "INSERT INTO public.ir_module_module (id, name, state, latest_version) VALUES (4, 'datadir_mod', 'installed', '17.0.1.0');" ;;
   esac
   [ "$VARIANT" = sqlerror ] && echo "INSERT INTO public.no_such_table (id) VALUES (1);"
   cat "$STAGE/attachments.sql"
@@ -185,6 +186,11 @@ if [[ "$VARIANT" == boot* ]]; then
   fi
   printf 'paramiko==3.4.0\n' > "$STAGE/requirements.txt"
   boot_files+=(.env requirements.txt)
+  if [ "$VARIANT" = bootdatadir ]; then
+    mkdir -p "$STAGE/addons/17.0/datadir_mod"
+    printf "{'name': 'Datadir Module', 'version': '17.0.1.0'}\n" > "$STAGE/addons/17.0/datadir_mod/__manifest__.py"
+    boot_files+=(addons)
+  fi
 fi
 
 remote="$FIXTURE_GIT_REMOTE" commit="$FIXTURE_GIT_COMMIT"
