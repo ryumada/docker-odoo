@@ -460,6 +460,9 @@ function run_automated_pull_mode() {
         " | tr -d '\r\n')
 
         if [ "$remote_has_export_helper" = "true" ]; then
+            if ! ssh "${prd_ssh_opts[@]}" "$PRD_SSH_USER@$PRD_SSH_HOST" "sudo -n -l 2>/dev/null | grep -qE 'NOPASSWD:.*(ALL|export_filestore-${PRD_SERVICE_NAME}|export_filestore\.sh)'" 2>/dev/null; then
+                fail_with_json "Production VPS user '$PRD_SSH_USER' does not have passwordless sudo access for export_filestore-${PRD_SERVICE_NAME} on $PRD_SSH_HOST. Ensure PRD_SSH_USER is set to a permitted user (e.g. devops) or re-run Provision Cross-VPS SSH."
+            fi
             log_info "Streaming remote filestore via export_filestore helper..."
             local remote_export_cmd="if command -v export_filestore-$PRD_SERVICE_NAME &>/dev/null; then sudo -n export_filestore-$PRD_SERVICE_NAME; elif [ -x '/usr/local/sbin/export_filestore-$PRD_SERVICE_NAME' ]; then sudo -n /usr/local/sbin/export_filestore-$PRD_SERVICE_NAME; elif [ -f '$PRD_SSH_PATH/scripts/export_filestore-$PRD_SERVICE_NAME.sh' ]; then sudo -n '$PRD_SSH_PATH/scripts/export_filestore-$PRD_SERVICE_NAME.sh'; else sudo -n '$PRD_SSH_PATH/scripts/export_filestore.sh'; fi"
             if [ "$remote_has_zstd" = "true" ] && command -v zstd >/dev/null 2>&1; then

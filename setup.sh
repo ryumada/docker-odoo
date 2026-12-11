@@ -1517,26 +1517,41 @@ function main() {
             "$REPOSITORY_DIRPATH/scripts/setup-validator-docker.sh" "${git_check_args[@]}" || true
         fi
       fi
-
-      local prd_remote_host prd_remote_user prd_remote_port prd_remote_key
-      prd_remote_host=$(grep "^PRD_SSH_HOST=" "$REPOSITORY_DIRPATH/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//')
-      if [ -n "$prd_remote_host" ]; then
-        prd_remote_user=$(grep "^PRD_SSH_USER=" "$REPOSITORY_DIRPATH/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//')
-        prd_remote_port=$(grep "^PRD_SSH_PORT=" "$REPOSITORY_DIRPATH/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//')
-        prd_remote_key=$(grep "^PRD_SSH_KEY=" "$REPOSITORY_DIRPATH/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//')
-        [ -z "$prd_remote_port" ] && prd_remote_port="22"
-        owner_home=$(eval echo "~$REPOSITORY_OWNER")
-        prd_remote_key="${prd_remote_key/#\~/$owner_home}"
-
-        if [ -n "$prd_remote_key" ] && [ -f "$prd_remote_key" ]; then
-          if ! ssh -i "$prd_remote_key" -p "$prd_remote_port" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$prd_remote_user@$prd_remote_host" "true" 2>/dev/null; then
-            TODO+=("Production VPS SSH Key not yet verified for $prd_remote_user@$prd_remote_host. Please add '$prd_remote_key.pub' to ~/.ssh/authorized_keys on the Production VPS.")
-          fi
-        fi
-      fi
     else
       "$REPOSITORY_DIRPATH/scripts/installer/uninstall-snapshot.sh"
       log_warn "snapshot utility is not installed. Please fill ENABLE_SNAPSHOT and DB_NAME variables in your .env file, then re-run this install script to install snapshot utility."
+    fi
+
+    local prd_remote_host prd_remote_user prd_remote_port prd_remote_key prd_ssh_path
+    prd_remote_host=$(grep "^PRD_SSH_HOST=" "$REPOSITORY_DIRPATH/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//')
+    if [ -n "$prd_remote_host" ]; then
+      prd_remote_user=$(grep "^PRD_SSH_USER=" "$REPOSITORY_DIRPATH/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//')
+      prd_remote_port=$(grep "^PRD_SSH_PORT=" "$REPOSITORY_DIRPATH/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//')
+      prd_remote_key=$(grep "^PRD_SSH_KEY=" "$REPOSITORY_DIRPATH/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//')
+      prd_ssh_path=$(grep "^PRD_SSH_PATH=" "$REPOSITORY_DIRPATH/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//')
+      [ -z "$prd_remote_port" ] && prd_remote_port="22"
+      owner_home=$(eval echo "~$REPOSITORY_OWNER")
+      prd_remote_key="${prd_remote_key/#\~/$owner_home}"
+
+      if [ -z "$prd_remote_user" ]; then
+        TODO+=("PRD_SSH_USER is not set in .env while PRD_SSH_HOST is '$prd_remote_host'.")
+      elif [ -z "$prd_remote_key" ] || [ ! -f "$prd_remote_key" ]; then
+        TODO+=("Production VPS SSH Key not found at '${prd_remote_key:-<empty>}' for $prd_remote_user@$prd_remote_host:$prd_remote_port. Please run Provision Cross-VPS SSH.")
+      elif ! ssh -i "$prd_remote_key" -p "$prd_remote_port" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$prd_remote_user@$prd_remote_host" "true" 2>/dev/null; then
+        TODO+=("Production VPS SSH connection failed for $prd_remote_user@$prd_remote_host:$prd_remote_port. Please add '$prd_remote_key.pub' to ~/.ssh/authorized_keys on the Production VPS.")
+      else
+        log_success "Production VPS SSH connection verified ($prd_remote_user@$prd_remote_host:$prd_remote_port)."
+        if [ -n "$prd_ssh_path" ]; then
+          local prd_svc
+          prd_svc=$(basename "$prd_ssh_path")
+          if ! ssh -i "$prd_remote_key" -p "$prd_remote_port" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$prd_remote_user@$prd_remote_host" \
+            "sudo -n -l 2>/dev/null | grep -qE 'NOPASSWD:.*(ALL|export_filestore-${prd_svc}|export_filestore\.sh)'" 2>/dev/null; then
+            TODO+=("Production VPS user '$prd_remote_user' does not have passwordless sudo access for export_filestore-${prd_svc} on $prd_remote_host. Set PRD_SSH_USER to a permitted user (e.g. devops) or run Provision Cross-VPS SSH.")
+          else
+            log_success "Production VPS user '$prd_remote_user' has passwordless sudo access for export_filestore-${prd_svc}."
+          fi
+        fi
+      fi
     fi
 
     "$REPOSITORY_DIRPATH/scripts/installer/install_sudoers.sh"
