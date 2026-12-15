@@ -7,10 +7,10 @@
 # Nginx sites-available configuration to deploy Odoo and Node.js on the same domain with path-based routing
 
 upstream $DOMAIN-odoo-backend {
-    server 127.0.0.1:8069;
+    server 127.0.0.1:$HTTP_PORT;
 }
 upstream $DOMAIN-odoo-im {
-    server 127.0.0.1:8072;
+    server 127.0.0.1:$GEVENT_PORT;
 }
 
 upstream $DOMAIN-nodejs-backend {
@@ -58,8 +58,15 @@ server {
         proxy_pass http://$DOMAIN-nodejs-backend;
 
         proxy_http_version      1.1;
+        # Same all-or-nothing inheritance rule as /websocket below: setting Upgrade and Connection here
+        # drops the server-level headers, so the Node.js app would otherwise lose Host and X-Forwarded-*.
         proxy_set_header        Upgrade $http_upgrade;
         proxy_set_header        Connection 'upgrade';
+        proxy_set_header        Host $host;
+        proxy_set_header        X-Real-IP $remote_addr;
+        proxy_set_header        X-Forwarded-Host $host;
+        proxy_set_header        X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header        X-Forwarded-Proto $scheme;
         proxy_cache_bypass      $http_upgrade;
         proxy_read_timeout      900s;
     }
@@ -126,8 +133,17 @@ server {
 
         limit_except            GET POST { deny all; }
 
+        # nginx inherits proxy_set_header all-or-nothing per level: because this location sets Upgrade
+        # and Connection, the headers declared in the server block above are NOT inherited here. Every
+        # header Odoo needs is therefore repeated. Without them Host falls back to $proxy_host (the
+        # literal upstream name) and proxy_mode = True sees no X-Forwarded-* at all.
         proxy_set_header Upgrade                $http_upgrade;
         proxy_set_header Connection             "upgrade";
+        proxy_set_header Host                   $host;
+        proxy_set_header X-Real-IP              $remote_addr;
+        proxy_set_header X-Forwarded-Host       $host;
+        proxy_set_header X-Forwarded-For        $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto      $scheme;
 
         proxy_pass http://$DOMAIN-odoo-im;
     }

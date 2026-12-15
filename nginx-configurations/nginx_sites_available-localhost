@@ -66,8 +66,17 @@ server {
     location /websocket {
         limit_except GET POST { deny all; }
 
+        # nginx inherits proxy_set_header all-or-nothing per level: because this location sets Upgrade
+        # and Connection, the headers declared in the server block above are NOT inherited here. Every
+        # header Odoo needs is therefore repeated. Without them Host falls back to $proxy_host and
+        # proxy_mode = True sees no X-Forwarded-* at all.
         proxy_set_header Upgrade                $http_upgrade;
         proxy_set_header Connection             "upgrade";
+        proxy_set_header Host                   $http_host;
+        proxy_set_header X-Forwarded-Host       $http_host;
+        proxy_set_header X-Forwarded-For        $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto      $scheme;
+        proxy_set_header X-Real-IP              $remote_addr;
 
         # Direct Proxy Pass to the websocket backend port
         proxy_pass http://127.0.0.1:$GEVENT_PORT;
