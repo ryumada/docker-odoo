@@ -130,6 +130,31 @@ def effective():
                     'auto_value': auto[0] == 'true', 'auto_reason': auto[2][:300]}
     return out
 
+def read_snapshot_status():
+    p = os.path.join(os.path.expanduser('~'), '.odoo-snapshots', svc, 'status.json')
+    try:
+        if os.path.islink(p) or os.path.getsize(p) > 100000:
+            return None
+        with open(p) as f:
+            st = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(st, dict) or st.get('service') != svc:
+        return None
+    return {
+        'last_run_at': st.get('last_run_at'),
+        'last_run_status': st.get('last_run_status'),
+        'last_run_mode': st.get('last_run_mode'),
+        'last_run_archive': st.get('last_run_archive'),
+        'last_run_error': st.get('last_run_error'),
+        'last_gdrive_upload_at': st.get('last_gdrive_upload_at'),
+        'last_gdrive_attempt_at': st.get('last_gdrive_attempt_at'),
+        'last_gdrive_status': st.get('last_gdrive_status'),
+        'last_gdrive_file_name': st.get('last_gdrive_file_name'),
+        'last_gdrive_file_id': st.get('last_gdrive_file_id'),
+        'last_gdrive_error': st.get('last_gdrive_error'),
+    }
+
 print(json.dumps({
     'schema': 1,
     'service': svc,
@@ -140,6 +165,7 @@ print(json.dumps({
     'worker_installed': os.path.exists('/etc/cron.d/validate-snapshot-' + svc),
     'worker_script': os.path.exists(os.path.join(dep, 'scripts', 'validate-snapshot-worker.sh')),
     'effective': effective(),
+    'snapshot_status': read_snapshot_status(),
     'runs': runs[-LIMIT:],
 }))
 PY

@@ -927,3 +927,55 @@ snap_local_retention() {
   if [ -n "$link" ] && [ -L "$link" ] && [ ! -e "$link" ]; then rm -f "$link"; fi
   [ "${res##* }" = 0 ] || { _ss_log warn "Local retention: ${res##* } old local snapshot(s) could not be removed."; return 1; }
 }
+
+# --- Deployment snapshot status (deployment server) ---------------------------
+# Written on the deployment's own server at ~/.odoo-snapshots/<service>/status.json
+# (owned by the deployment owner) after each snapshot run or Google Drive upload,
+# and read by read-drill-reports.sh for Deployment Control.
+
+snap_update_status() {
+  # Args: status_file service [key=value ...]
+  # Atomically updates status.json, preserving any existing keys not passed here.
+  # Empty value clears the key to null. Set SNAP_STATUS_OWNER when running as root.
+  local file="$1" service="$2" dir parent tmp
+  shift 2
+  dir=$(dirname "$file")
+  parent=$(dirname "$dir")
+  mkdir -p "$dir" 2>/dev/null || return 1
+  if [ "$(id -u)" -eq 0 ] && [ -n "${SNAP_STATUS_OWNER:-}" ]; then
+    [ "$(basename "$parent")" = ".odoo-snapshots" ] && chown "$SNAP_STATUS_OWNER":"$SNAP_STATUS_OWNER" "$parent" 2>/dev/null || true
+    chown "$SNAP_STATUS_OWNER":"$SNAP_STATUS_OWNER" "$dir" 2>/dev/null || true
+  fi
+  [ "$(basename "$parent")" = ".odoo-snapshots" ] && chmod 700 "$parent" 2>/dev/null || true
+  chmod 700 "$dir" 2>/dev/null || true
+  tmp="${file}.tmp.$$"
+  python3 - "$file" "$tmp" "$service" "$@" <<'PY' || { rm -f "$tmp"; return 1; }
+import datetime, json, os, sys
+path, tmp, svc = sys.argv[1], sys.argv[2], sys.argv[3]
+data = {}
+if os.path.isfile(path):
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            loaded = json.load(f)
+        if isinstance(loaded, dict):
+            data = loaded
+    except Exception:
+        data = {}
+data['schema'] = 1
+data['service'] = svc
+data['updated_at'] = datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')
+for item in sys.argv[4:]:
+    if '=' not in item:
+        continue
+    k, v = item.split('=', 1)
+    data[k] = None if v == '' else v
+with open(tmp, 'w', encoding='utf-8') as f:
+    json.dump(data, f, indent=2, sort_keys=True)
+    f.write('\n')
+os.chmod(tmp, 0o600)
+os.replace(tmp, path)
+PY
+  if [ "$(id -u)" -eq 0 ] && [ -n "${SNAP_STATUS_OWNER:-}" ]; then
+    chown "$SNAP_STATUS_OWNER":"$SNAP_STATUS_OWNER" "$file" 2>/dev/null || true
+  fi
+}

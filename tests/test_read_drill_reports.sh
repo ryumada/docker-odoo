@@ -109,7 +109,17 @@ section "no .env, no reports yet"
 mv "$DEP/.env" "$DEP/.env.moved"
 HOME="$T/empty-home" "$DEP/scripts/read-drill-reports.sh" > "$T/out" 2>/dev/null
 check_eq "env not readable, no runs, exit 0" "False 0 False" "$(get "d['env_readable'], len(d['runs']), d['reports_dir_exists']" | tr -d "(),'")"
+check_eq "no status.json yet: snapshot_status is null" "None" "$(get "d.get('snapshot_status')")"
 mv "$DEP/.env.moved" "$DEP/.env"
+
+section "snapshot status.json (last run + Google Drive upload)"
+mkdir -p "$HOME_DIR/.odoo-snapshots/my-dep"
+cat > "$HOME_DIR/.odoo-snapshots/my-dep/status.json" <<'JSON'
+{"schema": 1, "service": "my-dep", "last_run_at": "2026-12-16T04:00:00Z", "last_run_status": "success", "last_run_mode": "remote", "last_gdrive_upload_at": "2026-12-16T04:05:00Z", "last_gdrive_status": "success", "last_gdrive_file_id": "1AbCd"}
+JSON
+HOME="$HOME_DIR" "$DEP/scripts/read-drill-reports.sh" > "$T/out" 2>/dev/null
+check_eq "reads snapshot_status from ~/.odoo-snapshots/<svc>/status.json" "2026-12-16T04:00:00Z success 2026-12-16T04:05:00Z 1AbCd" \
+  "$(get "d['snapshot_status']['last_run_at'], d['snapshot_status']['last_run_status'], d['snapshot_status']['last_gdrive_upload_at'], d['snapshot_status']['last_gdrive_file_id']" | tr -d "(),'")"
 
 section "run as root for another owner: reads as that owner"
 if [ "$(id -u)" -ne 0 ]; then

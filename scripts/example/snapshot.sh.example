@@ -1157,8 +1157,23 @@ REMOTE_EOF
     then
       remote_upload_success=true
       log_success "Remote snapshot successfully uploaded to Google Drive from Secondary VPS."
+      local gdrive_res gdrive_name="snapshot-$SERVICE_NAME.tar.zst" gdrive_id="" gdrive_ts
+      gdrive_res=$(remote_exec "cat '$remote_staging/.drive-upload' 2>/dev/null" || true)
+      if [ -n "$gdrive_res" ]; then
+        gdrive_name=$(printf '%s' "$gdrive_res" | cut -f1)
+        gdrive_id=$(printf '%s' "$gdrive_res" | cut -f2)
+      fi
+      gdrive_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      SNAP_STATUS_OWNER="$REPOSITORY_OWNER" snap_update_status "$OWNER_HOME/.odoo-snapshots/$SERVICE_NAME/status.json" "$SERVICE_NAME" \
+        "last_gdrive_upload_at=$gdrive_ts" "last_gdrive_attempt_at=$gdrive_ts" "last_gdrive_status=success" \
+        "last_gdrive_file_name=$gdrive_name" "last_gdrive_file_id=$gdrive_id" "last_gdrive_error=" || true
     else
       log_error "Failed to upload snapshot to Google Drive from Secondary VPS."
+      local gdrive_ts
+      gdrive_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      SNAP_STATUS_OWNER="$REPOSITORY_OWNER" snap_update_status "$OWNER_HOME/.odoo-snapshots/$SERVICE_NAME/status.json" "$SERVICE_NAME" \
+        "last_gdrive_attempt_at=$gdrive_ts" "last_gdrive_status=failed" \
+        "last_gdrive_error=Google Drive upload failed on Secondary VPS" || true
     fi
   fi
 
@@ -1227,6 +1242,13 @@ REMOTE_GCS_EOF
 
   # Release queue slot on Secondary VPS
   release_secondary_vps_queue_token
+
+  local run_ts
+  run_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  SNAP_STATUS_OWNER="$REPOSITORY_OWNER" snap_update_status "$OWNER_HOME/.odoo-snapshots/$SERVICE_NAME/status.json" "$SERVICE_NAME" \
+    "last_run_at=$run_ts" "last_run_status=success" "last_run_mode=remote" \
+    "last_run_archive=snapshot-$SERVICE_NAME.tar.zst" "last_run_error=" || true
+  SNAPSHOT_RUN_RECORDED=true
 }
 
 function main() {
@@ -1249,6 +1271,8 @@ function main() {
   GIT_HASHES_FILE=""
   GIT_HASHES_JSON_FILE=""
   TAR_FILE_PATH=""
+  SNAPSHOT_RUN_RECORDED=false
+  SNAPSHOT_RUN_MODE="local"
 
   cleanup_temp_files() {
       local sig="${1:-0}"
@@ -1271,6 +1295,13 @@ function main() {
               rm -f "$TAR_FILE_PATH"
           fi
           [ -n "$TAR_FILE_PATH" ] && rm -f "$TAR_FILE_PATH.sha256" "$TAR_FILE_PATH.sha256.tmp"
+          if [ "$SNAPSHOT_RUN_RECORDED" != true ]; then
+              local fail_ts
+              fail_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+              SNAP_STATUS_OWNER="$REPOSITORY_OWNER" snap_update_status "$OWNER_HOME/.odoo-snapshots/$SERVICE_NAME/status.json" "$SERVICE_NAME" \
+                "last_run_at=$fail_ts" "last_run_status=failed" "last_run_mode=$SNAPSHOT_RUN_MODE" \
+                "last_run_error=Snapshot script exited with code $exit_code" || true
+          fi
       fi
       queue_lock_release_all
       if [ "$sig" != "0" ]; then
@@ -1410,6 +1441,7 @@ function main() {
 
   # --- Branch: Remote Secondary VPS Snapshot Mode ---
   if [ -n "$SNAPSHOT_REMOTE_HOST" ]; then
+    SNAPSHOT_RUN_MODE="remote"
     if [ -z "$SNAPSHOT_REMOTE_USER" ]; then
       log_error "SNAPSHOT_REMOTE_USER is required when SNAPSHOT_REMOTE_HOST is set in .env!"
       exit 1
@@ -1611,11 +1643,29 @@ EOF
   if [ -n "$GDRIVE_ACCESS_TOKEN" ] || [ -n "$GDRIVE_SERVICE_ACCOUNT_KEY" ]; then
     remote_upload_attempted=true
     log_info "Uploading snapshot file to Google Drive..."
+    SNAP_UPLOAD_RESULT="$ODOO_TMP_DIR/.drive-upload"
+    rm -f "$SNAP_UPLOAD_RESULT"
     if upload_to_gdrive "$TAR_FILE_PATH" "$GDRIVE_ACCESS_TOKEN" "$GDRIVE_SERVICE_ACCOUNT_KEY" "$GDRIVE_FOLDER_ID" "$GDRIVE_CHUNK_SIZE" "$GDRIVE_MAX_BACKUPS"; then
       remote_upload_success=true
       log_success "The snapshot File Uploaded Successfully to Google Drive: $TAR_FILE_NAME"
+      local gdrive_name="$TAR_FILE_NAME" gdrive_id="" gdrive_ts
+      if [ -f "$SNAP_UPLOAD_RESULT" ]; then
+        gdrive_name=$(cut -f1 "$SNAP_UPLOAD_RESULT" 2>/dev/null || echo "$TAR_FILE_NAME")
+        gdrive_id=$(cut -f2 "$SNAP_UPLOAD_RESULT" 2>/dev/null || echo "")
+        rm -f "$SNAP_UPLOAD_RESULT"
+      fi
+      gdrive_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      SNAP_STATUS_OWNER="$REPOSITORY_OWNER" snap_update_status "$OWNER_HOME/.odoo-snapshots/$SERVICE_NAME/status.json" "$SERVICE_NAME" \
+        "last_gdrive_upload_at=$gdrive_ts" "last_gdrive_attempt_at=$gdrive_ts" "last_gdrive_status=success" \
+        "last_gdrive_file_name=$gdrive_name" "last_gdrive_file_id=$gdrive_id" "last_gdrive_error=" || true
     else
       log_error "Failed to upload snapshot file to Google Drive."
+      rm -f "$SNAP_UPLOAD_RESULT"
+      local gdrive_ts
+      gdrive_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      SNAP_STATUS_OWNER="$REPOSITORY_OWNER" snap_update_status "$OWNER_HOME/.odoo-snapshots/$SERVICE_NAME/status.json" "$SERVICE_NAME" \
+        "last_gdrive_attempt_at=$gdrive_ts" "last_gdrive_status=failed" \
+        "last_gdrive_error=Google Drive upload failed" || true
     fi
   fi
 
@@ -1665,6 +1715,12 @@ EOF
 
   # Snapshots kept on this host: only the newest SNAPSHOT_LOCAL_MAX_BACKUPS (and the newest that passed a drill)
   snap_local_retention "$OWNER_HOME/.odoo-snapshots/$SERVICE_NAME/archives" "$SERVICE_NAME" "$SNAPSHOT_LOCAL_MAX_BACKUPS" "$OWNER_HOME/$TAR_FILE_NAME" || true
+  local run_ts
+  run_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  SNAP_STATUS_OWNER="$REPOSITORY_OWNER" snap_update_status "$OWNER_HOME/.odoo-snapshots/$SERVICE_NAME/status.json" "$SERVICE_NAME" \
+    "last_run_at=$run_ts" "last_run_status=success" "last_run_mode=local" \
+    "last_run_archive=$TAR_FILE_NAME" "last_run_error=" || true
+  SNAPSHOT_RUN_RECORDED=true
   echo
 }
 

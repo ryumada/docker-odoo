@@ -478,11 +478,24 @@ function upload_snapshot() {
     if [ "$publish_rc" -eq 1 ]; then
       log_error "Removing the broken copy $upload_name from Google Drive so it is never restored by mistake."
       gds_delete_file "$token" "$uploaded_file_id" "$folder" >/dev/null || log_warn "Could not remove the broken copy $upload_name. Delete it by hand."
+      local owner_home gdrive_ts
+      owner_home=$(eval echo "~$REPOSITORY_OWNER")
+      gdrive_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      SNAP_STATUS_OWNER="$REPOSITORY_OWNER" snap_update_status "$owner_home/.odoo-snapshots/$SERVICE_NAME/status.json" "$SERVICE_NAME" \
+        "last_gdrive_attempt_at=$gdrive_ts" "last_gdrive_status=failed" \
+        "last_gdrive_error=Google Drive checksum verification failed" || true
       exit 1
     fi
   else
     log_warn "Google Drive did not return the file ID; skipping the checksum check and .sha256 upload."
   fi
+
+  local owner_home gdrive_ts
+  owner_home=$(eval echo "~$REPOSITORY_OWNER")
+  gdrive_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  SNAP_STATUS_OWNER="$REPOSITORY_OWNER" snap_update_status "$owner_home/.odoo-snapshots/$SERVICE_NAME/status.json" "$SERVICE_NAME" \
+    "last_gdrive_upload_at=$gdrive_ts" "last_gdrive_attempt_at=$gdrive_ts" "last_gdrive_status=success" \
+    "last_gdrive_file_name=$upload_name" "last_gdrive_file_id=$uploaded_file_id" "last_gdrive_error=" || true
 
   if [ -n "$max_keep" ]; then
     cleanup_gdrive_old_snapshots "$token" "$folder" "$SERVICE_NAME" "$max_keep"
