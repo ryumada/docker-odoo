@@ -963,7 +963,7 @@ if os.path.isfile(path):
         data = {}
 data['schema'] = 1
 data['service'] = svc
-data['updated_at'] = datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')
+data['updated_at'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 for item in sys.argv[4:]:
     if '=' not in item:
         continue
