@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -e
 # Category: Management
-# Description: Switches secondary snapshot VPS by cleaning up remote data (retaining archives unless purged), revoking old SSH key, and configuring new host.
+# Description: Switches secondary snapshot VPS (or migrates from local snapshot mode) by cleaning up old snapshot data (retaining archives unless purged), revoking old SSH key, and configuring new host.
 # Usage: ./scripts/change-snapshot-remote.sh --new-host HOST [--new-user USER] [--new-port PORT] [--admin-user ADMIN] [--from IP|--no-from] [--purge] [--yes]
 # Dependencies: ssh, git, sed, grep, flock, base64
 
@@ -56,12 +56,10 @@ Usage: $(basename "$0") [OPTIONS]
 
 Safely migrates or updates the secondary snapshot VPS:
 1. Acquires snapshot flock to prevent collision with running snapshot cron.
-2. Connects to existing secondary VPS using current key (if configured and reachable).
-3. Cleans up ~/.odoo-snapshots/\$SERVICE_NAME on old server (retaining archives/ by default).
-   If --purge is passed, also deletes archives/ after explicit confirmation.
-4. Revokes old public key from old server's authorized_keys.
-5. Removes old local private/public key files and updates .env.
-6. Provisions and configures new secondary host (optionally via sudo admin account).
+2. If switching from an existing secondary VPS: connects with current key, cleans up ~/.odoo-snapshots/\$SERVICE_NAME (retaining archives/ unless --purge), and revokes old SSH key.
+3. If switching from local snapshot mode (no previous remote host): cleans up local ~/.odoo-snapshots/\$SERVICE_NAME (retaining archives/ and status.json unless --purge).
+4. Removes old local private/public key files (if any) and updates .env.
+5. Provisions and configures new secondary host (optionally via sudo admin account).
 
 Options:
   --new-host <HOST>          Hostname or IP of the new Secondary VPS (required)
@@ -207,38 +205,40 @@ fi
 log_info "Active Secondary Host : ${OLD_HOST:-none}"
 log_info "New Secondary Host    : ${NEW_HOST} (User: ${NEW_USER}, Port: ${NEW_PORT})"
 
-# Step 1: Attempt cleanup and key revocation on old server if configured
+confirm_cleanup() {
+  local target_label="$1"
+  local header_label="$2"
+  echo ""
+  echo -e "${COLOR_WARN}${COLOR_BOLD}=== CLEANUP ON ${header_label} ===${COLOR_RESET}"
+  if [ "$PURGE_ARCHIVES" = true ]; then
+    echo -e "${COLOR_ERROR}MODE: Full purge enabled (--purge). Both cache/staging AND stored archives/ will be permanently removed!${COLOR_RESET}"
+  else
+    echo -e "${COLOR_INFO}MODE: Standard cleanup. archives/ will be KEPT intact. Only mirror, cache, and staging will be removed.${COLOR_RESET}"
+  fi
+
+  if [ "$ASSUME_YES" = true ] && [ "$PURGE_ARCHIVES" = false ]; then
+    return 0
+  fi
+
+  local confirm_clean
+  if [ "$PURGE_ARCHIVES" = true ]; then
+    echo -ne "${COLOR_ERROR}Are you ABSOLUTELY sure you want to permanently delete stored archives on $target_label? [y/N]: ${COLOR_RESET}"
+    read -r confirm_clean
+    [[ "$confirm_clean" =~ ^[Yy]$ ]]
+  else
+    echo -ne "${COLOR_CYAN}Proceed with removing temporary/mirror data on $target_label? [Y/n]: ${COLOR_RESET}"
+    read -r confirm_clean
+    [[ ! "$confirm_clean" =~ ^[Nn]$ ]]
+  fi
+}
+
+# Step 1: Attempt cleanup and key revocation on old server if configured, or local cleanup if migrating from local mode
 if [ -n "$OLD_HOST" ] && [ -n "$OLD_KEY" ] && [ -f "$OLD_KEY" ]; then
   log_info "Testing SSH connectivity to old secondary server ($OLD_USER@$OLD_HOST:$OLD_PORT)..."
   if ssh -i "$OLD_KEY" -p "$OLD_PORT" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$OLD_USER@$OLD_HOST" "true" 2>/dev/null; then
     log_success "Connected successfully to old secondary host ($OLD_HOST)."
 
-    echo ""
-    echo -e "${COLOR_WARN}${COLOR_BOLD}=== CLEANUP ON OLD SECONDARY SERVER (${OLD_HOST}) ===${COLOR_RESET}"
-    if [ "$PURGE_ARCHIVES" = true ]; then
-      echo -e "${COLOR_ERROR}MODE: Full purge enabled (--purge). Both cache/staging AND stored archives/ will be permanently removed!${COLOR_RESET}"
-    else
-      echo -e "${COLOR_INFO}MODE: Standard cleanup. archives/ will be KEPT intact. Only mirror, cache, and staging will be removed.${COLOR_RESET}"
-    fi
-
-    proceed_cleanup=false
-    if [ "$ASSUME_YES" = true ] && [ "$PURGE_ARCHIVES" = false ]; then
-      proceed_cleanup=true
-    else
-      if [ "$PURGE_ARCHIVES" = true ]; then
-        echo -ne "${COLOR_ERROR}Are you ABSOLUTELY sure you want to permanently delete stored archives on $OLD_HOST? [y/N]: ${COLOR_RESET}"
-      else
-        echo -ne "${COLOR_CYAN}Proceed with removing temporary/mirror data on $OLD_HOST? [Y/n]: ${COLOR_RESET}"
-      fi
-      read -r confirm_clean
-      if [ "$PURGE_ARCHIVES" = true ]; then
-        [[ "$confirm_clean" =~ ^[Yy]$ ]] && proceed_cleanup=true
-      else
-        [[ ! "$confirm_clean" =~ ^[Nn]$ ]] && proceed_cleanup=true
-      fi
-    fi
-
-    if [ "$proceed_cleanup" = true ]; then
+    if confirm_cleanup "$OLD_HOST" "OLD SECONDARY SERVER (${OLD_HOST})"; then
       log_info "Cleaning up remote snapshot directory for $SERVICE_NAME on old server..."
       old_pub_payload=""
       if [ -f "${OLD_KEY}.pub" ]; then
@@ -291,6 +291,29 @@ REMOTE_CLEANUP_SCRIPT
   # Delete local old private & public keys
   log_info "Removing old local SSH key pair: $OLD_KEY"
   rm -f "$OLD_KEY" "${OLD_KEY}.pub"
+elif [ -z "$OLD_HOST" ]; then
+  local_base="$OWNER_HOME/.odoo-snapshots/$SERVICE_NAME"
+  local_archive="$OWNER_HOME/snapshot-${SERVICE_NAME}.tar.zst"
+  if [ -d "$local_base" ] || [ -e "$local_archive" ] || [ -L "$local_archive" ]; then
+    if confirm_cleanup "local host" "LOCAL SNAPSHOT STORAGE (${local_base})"; then
+      log_info "Cleaning up local snapshot directory for $SERVICE_NAME..."
+      if [ -d "$local_base" ]; then
+        if [ "$PURGE_ARCHIVES" = true ]; then
+          find "$local_base" -mindepth 1 -maxdepth 1 ! -name status.json -exec rm -rf -- {} + 2>/dev/null || true
+          rmdir "$local_base" 2>/dev/null || true
+          rm -f "$local_archive" "${local_archive}.sha256"
+        else
+          find "$local_base" -mindepth 1 -maxdepth 1 ! -name archives ! -name status.json -exec rm -rf -- {} + 2>/dev/null || true
+          [ -L "$local_archive" ] && [ ! -e "$local_archive" ] && rm -f "$local_archive"
+        fi
+      elif [ "$PURGE_ARCHIVES" = true ]; then
+        rm -f "$local_archive" "${local_archive}.sha256"
+      fi
+      log_success "Local snapshot cleanup completed."
+    else
+      log_warn "Skipped local snapshot cleanup."
+    fi
+  fi
 fi
 
 # Step 2: Update .env configuration
