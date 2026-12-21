@@ -136,6 +136,7 @@ EOF
   append_sudoers_rule "devops" "scripts" "dump_database-$SERVICE_NAME" "$temp_file"
   append_sudoers_rule "devops" "scripts" "export_filestore-$SERVICE_NAME" "$temp_file"
   append_sudoers_rule "devops" "scripts" "restore_backupdata-$SERVICE_NAME" "$temp_file"
+  append_sudoers_rule "devops" "scripts" "unneutralize-database" "$temp_file"
 
   # Create sudoers rules for the 'odoo' user
   append_sudoers_rule "odoo" "scripts" "change_database" "$temp_file"
@@ -150,6 +151,7 @@ EOF
   append_sudoers_rule "odoo" "scripts" "dump_database-$SERVICE_NAME" "$temp_file"
   append_sudoers_rule "odoo" "scripts" "export_filestore-$SERVICE_NAME" "$temp_file"
   append_sudoers_rule "odoo" "scripts" "restore_backupdata-$SERVICE_NAME" "$temp_file"
+  append_sudoers_rule "odoo" "scripts" "unneutralize-database" "$temp_file"
 
   # Create sudoers rules for the user who ran the script, if they are not 'devops' or 'root'
   local logged_in_user
@@ -168,6 +170,7 @@ EOF
     append_sudoers_rule "$logged_in_user" "scripts" "dump_database-$SERVICE_NAME" "$temp_file"
     append_sudoers_rule "$logged_in_user" "scripts" "export_filestore-$SERVICE_NAME" "$temp_file"
     append_sudoers_rule "$logged_in_user" "scripts" "restore_backupdata-$SERVICE_NAME" "$temp_file"
+    append_sudoers_rule "$logged_in_user" "scripts" "unneutralize-database" "$temp_file"
     append_sudoers_rule "$logged_in_user" "scripts" "snapshot-$SERVICE_NAME" "$temp_file"
     append_sudoers_rule "$logged_in_user" "root" "setup" "$temp_file"
   fi

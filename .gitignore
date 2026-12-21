@@ -68,6 +68,7 @@ scripts/*
 !scripts/switch_env.sh
 !scripts/templates
 !scripts/transfer_pg_ownership.sh
+!scripts/unneutralize-database.sh
 !scripts/update-deployment-tool.sh
 !scripts/update-env-file.sh
 !scripts/update-odoo-config.sh
