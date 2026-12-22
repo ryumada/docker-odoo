@@ -1044,6 +1044,15 @@ function restoreSnapshotFull() {
   [ -f "$src_root/.env" ] && cp -f "$src_root/.env" "$PATH_TO_ODOO/.env"
   [ -f "$src_root/requirements.txt" ] && cp -f "$src_root/requirements.txt" "$PATH_TO_ODOO/requirements.txt"
 
+  if [ -f "$PATH_TO_ODOO/.env" ]; then
+    if grep -q "^DB_REGENERATE_SECRETS=" "$PATH_TO_ODOO/.env"; then
+      sed -i "s/^DB_REGENERATE_SECRETS=.*/DB_REGENERATE_SECRETS=Y/" "$PATH_TO_ODOO/.env"
+    else
+      echo "DB_REGENERATE_SECRETS=Y" >> "$PATH_TO_ODOO/.env"
+    fi
+    log_info "Set DB_REGENERATE_SECRETS=Y in .env so db secrets will be regenerated."
+  fi
+
   chown -R "$REPOSITORY_OWNER":"$REPOSITORY_OWNER" "$PATH_TO_ODOO/conf/odoo.conf" "$PATH_TO_ODOO/.env" "$PATH_TO_ODOO/requirements.txt" 2>/dev/null
 
   restoreDBCredentials
