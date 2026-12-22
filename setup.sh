@@ -1499,7 +1499,7 @@ function main() {
 
         if [ -n "$remote_key" ] && [ -f "$remote_key" ]; then
           if ! ssh -i "$remote_key" -p "$remote_port" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$remote_user@$remote_host" "true" 2>/dev/null; then
-            TODO+=("Secondary VPS SSH Key not yet verified for $remote_user@$remote_host. Please add '$remote_key.pub' to ~/.ssh/authorized_keys on the Secondary VPS.")
+            log_warn "Secondary VPS SSH Key not yet verified for $remote_user@$remote_host. Please add '$remote_key.pub' to ~/.ssh/authorized_keys on the Secondary VPS."
           else
             setupValidatorDocker "$remote_host" "$remote_user" "$remote_port" "$remote_key"
           fi
@@ -1534,11 +1534,11 @@ function main() {
       prd_remote_key="${prd_remote_key/#\~/$owner_home}"
 
       if [ -z "$prd_remote_user" ]; then
-        TODO+=("PRD_SSH_USER is not set in .env while PRD_SSH_HOST is '$prd_remote_host'.")
+        log_warn "PRD_SSH_USER is not set in .env while PRD_SSH_HOST is '$prd_remote_host'."
       elif [ -z "$prd_remote_key" ] || [ ! -f "$prd_remote_key" ]; then
-        TODO+=("Production VPS SSH Key not found at '${prd_remote_key:-<empty>}' for $prd_remote_user@$prd_remote_host:$prd_remote_port. Please run Provision Cross-VPS SSH.")
+        log_warn "Production VPS SSH Key not found at '${prd_remote_key:-<empty>}' for $prd_remote_user@$prd_remote_host:$prd_remote_port. Please run Provision Cross-VPS SSH."
       elif ! ssh -i "$prd_remote_key" -p "$prd_remote_port" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$prd_remote_user@$prd_remote_host" "true" 2>/dev/null; then
-        TODO+=("Production VPS SSH connection failed for $prd_remote_user@$prd_remote_host:$prd_remote_port. Please add '$prd_remote_key.pub' to ~/.ssh/authorized_keys on the Production VPS.")
+        log_warn "Production VPS SSH connection failed for $prd_remote_user@$prd_remote_host:$prd_remote_port. Please add '$prd_remote_key.pub' to ~/.ssh/authorized_keys on the Production VPS."
       else
         log_success "Production VPS SSH connection verified ($prd_remote_user@$prd_remote_host:$prd_remote_port)."
         if [ -n "$prd_ssh_path" ]; then
@@ -1546,7 +1546,7 @@ function main() {
           prd_svc=$(basename "$prd_ssh_path")
           if ! ssh -i "$prd_remote_key" -p "$prd_remote_port" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$prd_remote_user@$prd_remote_host" \
             "sudo -n -l 2>/dev/null | grep -qE 'NOPASSWD:.*(ALL|export_filestore-${prd_svc}|export_filestore\.sh)'" 2>/dev/null; then
-            TODO+=("Production VPS user '$prd_remote_user' does not have passwordless sudo access for export_filestore-${prd_svc} on $prd_remote_host. Set PRD_SSH_USER to a permitted user (e.g. devops) or run Provision Cross-VPS SSH.")
+            log_warn "Production VPS user '$prd_remote_user' does not have passwordless sudo access for export_filestore-${prd_svc} on $prd_remote_host. Set PRD_SSH_USER to a permitted user (e.g. devops) or run Provision Cross-VPS SSH."
           else
             log_success "Production VPS user '$prd_remote_user' has passwordless sudo access for export_filestore-${prd_svc}."
           fi

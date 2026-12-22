@@ -192,53 +192,53 @@ function main() {
         ssh_verified=true
       else
         if [ "${IS_NON_INTERACTIVE:-false}" = true ] || [ ! -t 0 ]; then
-          log_error "Passwordless SSH key is not verified on Production VPS ($PRD_SSH_USER@$PRD_SSH_HOST:$PRD_SSH_PORT) and interactive setup is disabled in non-interactive/auto mode."
-          log_error "Add '${PRD_SSH_KEY}.pub' to ~/.ssh/authorized_keys on the Production VPS (or run './setup.sh' interactively on the server), then re-run setup."
-          exit 1
-        fi
-        log_warn "Passwordless SSH key not yet verified on Production VPS ($PRD_SSH_HOST)."
-        echo -e "${COLOR_WARN}Choose an option to install SSH key on Production VPS:${COLOR_RESET}"
-        echo "  [1] Password authentication as '$PRD_SSH_USER' (via ssh-copy-id)"
-        echo "  [2] Administrator account with sudo (installs key, sets up permissions and sudoers)"
-        echo "  [N] Skip automatic setup (show manual configuration instructions)"
-        echo -ne "${COLOR_CYAN}Select option [1/2/N] (default: 2): ${COLOR_RESET}"
-        read -r prd_auth_choice
-        [ -z "$prd_auth_choice" ] && prd_auth_choice="2"
+          log_warn "Passwordless SSH key is not verified on Production VPS ($PRD_SSH_USER@$PRD_SSH_HOST:$PRD_SSH_PORT) and interactive setup is disabled in non-interactive/auto mode."
+          log_warn "Add '${PRD_SSH_KEY}.pub' to ~/.ssh/authorized_keys on the Production VPS (or run './setup.sh' interactively on the server), then re-run setup."
+        else
+          log_warn "Passwordless SSH key not yet verified on Production VPS ($PRD_SSH_HOST)."
+          echo -e "${COLOR_WARN}Choose an option to install SSH key on Production VPS:${COLOR_RESET}"
+          echo "  [1] Password authentication as '$PRD_SSH_USER' (via ssh-copy-id)"
+          echo "  [2] Administrator account with sudo (installs key, sets up permissions and sudoers)"
+          echo "  [N] Skip automatic setup (show manual configuration instructions)"
+          echo -ne "${COLOR_CYAN}Select option [1/2/N] (default: 2): ${COLOR_RESET}"
+          read -r prd_auth_choice
+          [ -z "$prd_auth_choice" ] && prd_auth_choice="2"
 
-        if [ "$prd_auth_choice" = "1" ]; then
-          log_info "Copying public SSH key to Production VPS as '$PRD_SSH_USER'..."
-          if command -v ssh-copy-id >/dev/null 2>&1; then
-            ssh-copy-id -i "${PRD_SSH_KEY}.pub" -p "$PRD_SSH_PORT" -o StrictHostKeyChecking=accept-new "$PRD_SSH_USER@$PRD_SSH_HOST" || true
-          else
-            cat "${PRD_SSH_KEY}.pub" | ssh -p "$PRD_SSH_PORT" -o StrictHostKeyChecking=accept-new "$PRD_SSH_USER@$PRD_SSH_HOST" "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys" || true
-          fi
-        elif [ "$prd_auth_choice" = "2" ]; then
-          echo -ne "${COLOR_CYAN}Enter remote sudo administrator username: ${COLOR_RESET}"
-          read -r remote_admin_user
-          if [ -n "$remote_admin_user" ]; then
-            echo -ne "${COLOR_CYAN}Enter password for '$remote_admin_user': ${COLOR_RESET}"
-            read -s -r remote_admin_password
-            echo ""
-            local dest_svc_param=""
-            [ -n "$PRD_SSH_PATH" ] && dest_svc_param=$(basename "$PRD_SSH_PATH")
-            if declare -f install_pubkey_via_admin >/dev/null 2>&1; then
-              install_pubkey_via_admin "$PRD_SSH_HOST" "$PRD_SSH_PORT" "$remote_admin_user" "$PRD_SSH_USER" "${PRD_SSH_KEY}.pub" "auto" "deploy_rc" "$dest_svc_param" "$PRD_SSH_PATH" "$remote_admin_password" || true
+          if [ "$prd_auth_choice" = "1" ]; then
+            log_info "Copying public SSH key to Production VPS as '$PRD_SSH_USER'..."
+            if command -v ssh-copy-id >/dev/null 2>&1; then
+              ssh-copy-id -i "${PRD_SSH_KEY}.pub" -p "$PRD_SSH_PORT" -o StrictHostKeyChecking=accept-new "$PRD_SSH_USER@$PRD_SSH_HOST" || true
             else
-              log_error "install_pubkey_via_admin function not available."
+              cat "${PRD_SSH_KEY}.pub" | ssh -p "$PRD_SSH_PORT" -o StrictHostKeyChecking=accept-new "$PRD_SSH_USER@$PRD_SSH_HOST" "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys" || true
+            fi
+          elif [ "$prd_auth_choice" = "2" ]; then
+            echo -ne "${COLOR_CYAN}Enter remote sudo administrator username: ${COLOR_RESET}"
+            read -r remote_admin_user
+            if [ -n "$remote_admin_user" ]; then
+              echo -ne "${COLOR_CYAN}Enter password for '$remote_admin_user': ${COLOR_RESET}"
+              read -s -r remote_admin_password
+              echo ""
+              local dest_svc_param=""
+              [ -n "$PRD_SSH_PATH" ] && dest_svc_param=$(basename "$PRD_SSH_PATH")
+              if declare -f install_pubkey_via_admin >/dev/null 2>&1; then
+                install_pubkey_via_admin "$PRD_SSH_HOST" "$PRD_SSH_PORT" "$remote_admin_user" "$PRD_SSH_USER" "${PRD_SSH_KEY}.pub" "auto" "deploy_rc" "$dest_svc_param" "$PRD_SSH_PATH" "$remote_admin_password" || true
+              else
+                log_error "install_pubkey_via_admin function not available."
+              fi
+            else
+              log_warn "No administrator user entered. Skipping admin provisioning."
             fi
           else
-            log_warn "No administrator user entered. Skipping admin provisioning."
+            log_info "Skipping automatic SSH key provisioning to Production VPS."
           fi
-        else
-          log_info "Skipping automatic SSH key provisioning to Production VPS."
-        fi
 
-        # Re-verify with BatchMode=yes
-        if ssh -i "$PRD_SSH_KEY" -p "$PRD_SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$PRD_SSH_USER@$PRD_SSH_HOST" "true" 2>/dev/null; then
-          log_success "Passwordless SSH key installed and verified on Production VPS."
-          ssh_verified=true
-        else
-          log_warn "Automatic key copy did not result in verified passwordless SSH access."
+          # Re-verify with BatchMode=yes
+          if ssh -i "$PRD_SSH_KEY" -p "$PRD_SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$PRD_SSH_USER@$PRD_SSH_HOST" "true" 2>/dev/null; then
+            log_success "Passwordless SSH key installed and verified on Production VPS."
+            ssh_verified=true
+          else
+            log_warn "Automatic key copy did not result in verified passwordless SSH access."
+          fi
         fi
       fi
 

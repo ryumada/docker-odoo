@@ -1090,10 +1090,12 @@ function restoreSnapshotFull() {
   verify_bundled_git_repositories "$src_root"
 
   # Run setup.sh in auto mode if enabled (provisions OS user 'odoo', datadirs, permissions, builds/pulls image)
+  local -a restore_todos=()
   if [ "$RUN_SETUP" = true ] && [ -x "$PATH_TO_ODOO/setup.sh" ]; then
     log_info "Running setup.sh in auto mode to configure environment and build/pull image..."
     if ! "$PATH_TO_ODOO/setup.sh" auto; then
       log_warn "setup.sh completed with warnings. Continuing restoration..."
+      restore_todos+=("setup.sh completed with warnings or errors. Review the output above and re-run './setup.sh' if needed.")
     fi
   fi
 
@@ -1105,8 +1107,14 @@ function restoreSnapshotFull() {
 
   # Start Docker compose services and reload registry
   if [ "$START_SERVICES" = true ]; then
+    local build_mode compose_up_args=("-d")
+    build_mode=$(grep "^DOCKER_BUILD_MODE=" "$PATH_TO_ODOO/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//' || true)
+    if [ "$build_mode" = "3" ]; then
+      log_info "DOCKER_BUILD_MODE=3 (Production): starting services without building image..."
+      compose_up_args+=("--no-build")
+    fi
     log_info "Starting Docker compose services..."
-    if (cd "$PATH_TO_ODOO" && docker compose up -d); then
+    if (cd "$PATH_TO_ODOO" && docker compose up "${compose_up_args[@]}"); then
       log_success "Docker compose services started successfully."
       log_info "Waiting for Odoo container to become ready..."
       local count=0
@@ -1122,10 +1130,91 @@ function restoreSnapshotFull() {
       trigger_registry_reload "$ODOO_DATABASE_NAME_PRD" "$PATH_TO_ODOO" 2>/dev/null || true
     else
       log_error "Failed to start docker compose services."
+      restore_todos+=("Docker compose services failed to start. Check the error above (e.g. registry credentials/tag in .env) and run 'docker compose up -d' in $PATH_TO_ODOO.")
+    fi
+  fi
+
+  # Check pending Secondary VPS / Production VPS / Cloner VPS SSH & sudo actions so they are visible at the very end
+  local remote_host remote_user remote_port remote_key owner_home gcs_bucket
+  owner_home=$(eval echo "~$REPOSITORY_OWNER")
+
+  remote_host=$(grep "^SNAPSHOT_REMOTE_HOST=" "$PATH_TO_ODOO/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//' || true)
+  if [ -n "$remote_host" ]; then
+    remote_user=$(grep "^SNAPSHOT_REMOTE_USER=" "$PATH_TO_ODOO/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//' || true)
+    remote_port=$(grep "^SNAPSHOT_REMOTE_PORT=" "$PATH_TO_ODOO/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//' || true)
+    remote_key=$(grep "^SNAPSHOT_REMOTE_KEY=" "$PATH_TO_ODOO/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//' || true)
+    gcs_bucket=$(grep "^GCS_BUCKET_NAME=" "$PATH_TO_ODOO/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//' || true)
+    [ -z "$remote_port" ] && remote_port="22"
+    remote_key="${remote_key/#\~/$owner_home}"
+
+    if [ -n "$remote_key" ] && [ -f "$remote_key" ]; then
+      if ! ssh -i "$remote_key" -p "$remote_port" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$remote_user@$remote_host" "true" 2>/dev/null; then
+        restore_todos+=("Secondary VPS SSH Key not yet verified for $remote_user@$remote_host:$remote_port.
+  Add '${remote_key}.pub' to ~/.ssh/authorized_keys on the Secondary VPS (or run './setup.sh' interactively), then re-run setup.")
+        if [ -n "$gcs_bucket" ]; then
+          restore_todos+=("Google Cloud Storage verification skipped on Secondary VPS. Once SSH key is authorized, ensure gcloud can access gs://$gcs_bucket.")
+        fi
+      fi
+    fi
+  fi
+
+  local prd_host prd_user prd_port prd_key prd_path
+  prd_host=$(grep "^PRD_SSH_HOST=" "$PATH_TO_ODOO/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//' || true)
+  if [ -n "$prd_host" ]; then
+    prd_user=$(grep "^PRD_SSH_USER=" "$PATH_TO_ODOO/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//' || true)
+    prd_port=$(grep "^PRD_SSH_PORT=" "$PATH_TO_ODOO/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//' || true)
+    prd_key=$(grep "^PRD_SSH_KEY=" "$PATH_TO_ODOO/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//' || true)
+    prd_path=$(grep "^PRD_SSH_PATH=" "$PATH_TO_ODOO/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//' || true)
+    [ -z "$prd_port" ] && prd_port="22"
+    prd_key="${prd_key/#\~/$owner_home}"
+
+    if [ -z "$prd_user" ]; then
+      restore_todos+=("PRD_SSH_USER is not set in .env while PRD_SSH_HOST is '$prd_host'.")
+    elif [ -z "$prd_key" ] || [ ! -f "$prd_key" ]; then
+      restore_todos+=("Production VPS SSH Key not found at '${prd_key:-<empty>}' for $prd_user@$prd_host:$prd_port. Run Provision Cross-VPS SSH or './setup.sh' interactively.")
+    elif ! ssh -i "$prd_key" -p "$prd_port" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$prd_user@$prd_host" "true" 2>/dev/null; then
+      restore_todos+=("Production VPS SSH Key not yet verified for $prd_user@$prd_host:$prd_port.
+  Add '${prd_key}.pub' to ~/.ssh/authorized_keys on the Production VPS (or run './setup.sh' interactively), then re-run setup.")
+    elif [ -n "$prd_path" ]; then
+      local prd_svc
+      prd_svc=$(basename "$prd_path")
+      if ! ssh -i "$prd_key" -p "$prd_port" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$prd_user@$prd_host" \
+        "sudo -n -l 2>/dev/null | grep -qE 'NOPASSWD:.*(ALL|export_filestore-${prd_svc}|export_filestore\.sh)'" 2>/dev/null; then
+        restore_todos+=("Production VPS user '$prd_user' lacks passwordless sudo access for export_filestore-${prd_svc} on $prd_host.")
+      fi
+    fi
+  fi
+
+  local cloner_host cloner_user cloner_port cloner_key
+  cloner_host=$(grep "^CLONER_SSH_HOST=" "$PATH_TO_ODOO/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//' || true)
+  if [ -n "$cloner_host" ]; then
+    cloner_user=$(grep "^CLONER_SSH_USER=" "$PATH_TO_ODOO/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//' || true)
+    cloner_port=$(grep "^CLONER_SSH_PORT=" "$PATH_TO_ODOO/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//' || true)
+    cloner_key=$(grep "^CLONER_SSH_KEY=" "$PATH_TO_ODOO/.env" 2>/dev/null | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//' || true)
+    [ -z "$cloner_port" ] && cloner_port="22"
+    cloner_key="${cloner_key/#\~/$owner_home}"
+
+    if [ -n "$cloner_key" ] && [ -f "$cloner_key" ]; then
+      if ! ssh -i "$cloner_key" -p "$cloner_port" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$cloner_user@$cloner_host" "true" 2>/dev/null; then
+        restore_todos+=("Cloner Remote VPS SSH Key not yet verified for $cloner_user@$cloner_host:$cloner_port.
+  Add '${cloner_key}.pub' to ~/.ssh/authorized_keys on the Remote VPS (or run './setup.sh' interactively), then re-run setup.")
+      fi
     fi
   fi
 
   log_success "Restoration complete for $SERVICE_NAME."
+
+  if [ ${#restore_todos[@]} -gt 0 ]; then
+    echo ""
+    echo "================================================================================"
+    log_warn "TODO / PENDING ACTIONS AFTER RESTORE"
+    echo "================================================================================"
+    for todo in "${restore_todos[@]}"; do
+      echo -e "  - $todo"
+      echo "--------------------------------------------------------------------------------"
+    done
+    echo ""
+  fi
 }
 
 function main() {

@@ -312,51 +312,51 @@ function main() {
       ssh_verified=true
     else
       if [ "${IS_NON_INTERACTIVE:-false}" = true ] || [ ! -t 0 ]; then
-        log_error "Passwordless SSH key is not verified on Secondary VPS ($SNAPSHOT_REMOTE_USER@$SNAPSHOT_REMOTE_HOST:$SNAPSHOT_REMOTE_PORT) and interactive setup is disabled in non-interactive/auto mode."
-        log_error "Add '${SNAPSHOT_REMOTE_KEY}.pub' to ~/.ssh/authorized_keys on the Secondary VPS (or run './setup.sh' interactively on the server), then re-run setup."
-        exit 1
-      fi
-      log_warn "Passwordless SSH key not yet verified on Secondary VPS ($SNAPSHOT_REMOTE_HOST)."
-      echo -e "${COLOR_WARN}Choose an option to install SSH key on Secondary VPS:${COLOR_RESET}"
-      echo "  [1] Password authentication as '$SNAPSHOT_REMOTE_USER' (via ssh-copy-id)"
-      echo "  [2] Administrator account with sudo (creates user if missing, locks down perms)"
-      echo "  [N] Skip automatic setup (show manual configuration instructions)"
-      echo -ne "${COLOR_CYAN}Select option [1/2/N] (default: 2): ${COLOR_RESET}"
-      read -r auth_choice
-      [ -z "$auth_choice" ] && auth_choice="2"
+        log_warn "Passwordless SSH key is not verified on Secondary VPS ($SNAPSHOT_REMOTE_USER@$SNAPSHOT_REMOTE_HOST:$SNAPSHOT_REMOTE_PORT) and interactive setup is disabled in non-interactive/auto mode."
+        log_warn "Add '${SNAPSHOT_REMOTE_KEY}.pub' to ~/.ssh/authorized_keys on the Secondary VPS (or run './setup.sh' interactively on the server), then re-run setup."
+      else
+        log_warn "Passwordless SSH key not yet verified on Secondary VPS ($SNAPSHOT_REMOTE_HOST)."
+        echo -e "${COLOR_WARN}Choose an option to install SSH key on Secondary VPS:${COLOR_RESET}"
+        echo "  [1] Password authentication as '$SNAPSHOT_REMOTE_USER' (via ssh-copy-id)"
+        echo "  [2] Administrator account with sudo (creates user if missing, locks down perms)"
+        echo "  [N] Skip automatic setup (show manual configuration instructions)"
+        echo -ne "${COLOR_CYAN}Select option [1/2/N] (default: 2): ${COLOR_RESET}"
+        read -r auth_choice
+        [ -z "$auth_choice" ] && auth_choice="2"
 
-      if [ "$auth_choice" = "1" ]; then
-        log_info "Copying public SSH key to Secondary VPS as '$SNAPSHOT_REMOTE_USER' (you may be prompted for password)..."
-        if command -v ssh-copy-id >/dev/null 2>&1; then
-          ssh-copy-id -i "${SNAPSHOT_REMOTE_KEY}.pub" -p "$SNAPSHOT_REMOTE_PORT" -o StrictHostKeyChecking=accept-new "$SNAPSHOT_REMOTE_USER@$SNAPSHOT_REMOTE_HOST" || true
-        else
-          cat "${SNAPSHOT_REMOTE_KEY}.pub" | ssh -p "$SNAPSHOT_REMOTE_PORT" -o StrictHostKeyChecking=accept-new "$SNAPSHOT_REMOTE_USER@$SNAPSHOT_REMOTE_HOST" "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys" || true
-        fi
-      elif [ "$auth_choice" = "2" ]; then
-        echo -ne "${COLOR_CYAN}Enter remote sudo administrator username: ${COLOR_RESET}"
-        read -r remote_admin_user
-        if [ -n "$remote_admin_user" ]; then
-          echo -ne "${COLOR_CYAN}Enter password for '$remote_admin_user': ${COLOR_RESET}"
-          read -s -r remote_admin_password
-          echo ""
-          if declare -f install_pubkey_via_admin >/dev/null 2>&1; then
-            install_pubkey_via_admin "$SNAPSHOT_REMOTE_HOST" "$SNAPSHOT_REMOTE_PORT" "$remote_admin_user" "$SNAPSHOT_REMOTE_USER" "${SNAPSHOT_REMOTE_KEY}.pub" "auto" "snapshot" "" "" "$remote_admin_password" || true
+        if [ "$auth_choice" = "1" ]; then
+          log_info "Copying public SSH key to Secondary VPS as '$SNAPSHOT_REMOTE_USER' (you may be prompted for password)..."
+          if command -v ssh-copy-id >/dev/null 2>&1; then
+            ssh-copy-id -i "${SNAPSHOT_REMOTE_KEY}.pub" -p "$SNAPSHOT_REMOTE_PORT" -o StrictHostKeyChecking=accept-new "$SNAPSHOT_REMOTE_USER@$SNAPSHOT_REMOTE_HOST" || true
           else
-            log_error "install_pubkey_via_admin function not available."
+            cat "${SNAPSHOT_REMOTE_KEY}.pub" | ssh -p "$SNAPSHOT_REMOTE_PORT" -o StrictHostKeyChecking=accept-new "$SNAPSHOT_REMOTE_USER@$SNAPSHOT_REMOTE_HOST" "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys" || true
+          fi
+        elif [ "$auth_choice" = "2" ]; then
+          echo -ne "${COLOR_CYAN}Enter remote sudo administrator username: ${COLOR_RESET}"
+          read -r remote_admin_user
+          if [ -n "$remote_admin_user" ]; then
+            echo -ne "${COLOR_CYAN}Enter password for '$remote_admin_user': ${COLOR_RESET}"
+            read -s -r remote_admin_password
+            echo ""
+            if declare -f install_pubkey_via_admin >/dev/null 2>&1; then
+              install_pubkey_via_admin "$SNAPSHOT_REMOTE_HOST" "$SNAPSHOT_REMOTE_PORT" "$remote_admin_user" "$SNAPSHOT_REMOTE_USER" "${SNAPSHOT_REMOTE_KEY}.pub" "auto" "snapshot" "" "" "$remote_admin_password" || true
+            else
+              log_error "install_pubkey_via_admin function not available."
+            fi
+          else
+            log_warn "No administrator user entered. Skipping admin provisioning."
           fi
         else
-          log_warn "No administrator user entered. Skipping admin provisioning."
+          log_info "Skipping automatic SSH key provisioning to Secondary VPS."
         fi
-      else
-        log_info "Skipping automatic SSH key provisioning to Secondary VPS."
-      fi
 
-      # Re-verify with BatchMode=yes
-      if ssh -i "$SNAPSHOT_REMOTE_KEY" -p "$SNAPSHOT_REMOTE_PORT" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$SNAPSHOT_REMOTE_USER@$SNAPSHOT_REMOTE_HOST" "true" 2>/dev/null; then
-        log_success "Passwordless SSH key installed and verified on Secondary VPS."
-        ssh_verified=true
-      else
-        log_warn "Automatic key copy did not result in verified passwordless SSH access."
+        # Re-verify with BatchMode=yes
+        if ssh -i "$SNAPSHOT_REMOTE_KEY" -p "$SNAPSHOT_REMOTE_PORT" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$SNAPSHOT_REMOTE_USER@$SNAPSHOT_REMOTE_HOST" "true" 2>/dev/null; then
+          log_success "Passwordless SSH key installed and verified on Secondary VPS."
+          ssh_verified=true
+        else
+          log_warn "Automatic key copy did not result in verified passwordless SSH access."
+        fi
       fi
     fi
 
