@@ -60,6 +60,21 @@ function main() {
     exit 1
   fi
 
+  # Several deployments on this VPS may run this installer at the same time
+  # (batch "Setup Me!"). Everything it writes is host-wide (VSCode package via
+  # apt, systemd unit, cron, restart script, sudoers, nginx), so only one run
+  # may proceed at a time. The kernel releases the flock when this process
+  # exits, even on crash or kill -9.
+  local lock_file="/run/lock/depcon-install-code_server.lock"
+  exec 9>"$lock_file"
+  if ! flock -n 9; then
+    log_info "Another setup is installing VSCode Server on this host. Waiting for it to finish..."
+    if ! flock -w 900 9; then
+      log_error "Timed out after 900s waiting for lock $lock_file."
+      exit 1
+    fi
+  fi
+
   VSCODE_DIRECT_DOWNLOAD_URL=$(grep "^VSCODE_DIRECT_DOWNLOAD_URL=" "$ENV_FILE" 2>/dev/null | cut -d "=" -f 2 | sed 's/^[[:space:]\n]*//g; s/[[:space:]\n]*$//g' || true)
 
   CODE_BIN=$(command -v code 2>/dev/null || true)
@@ -77,7 +92,9 @@ function main() {
       fi
 
       log_info "Installing VSCode package on host system..."
-      apt-get update -qq && apt-get install -y "$TEMP_DEB"
+      # Wait for the dpkg lock instead of failing when another apt/dpkg
+      # process (e.g. unattended-upgrades) holds it.
+      apt-get -o DPkg::Lock::Timeout=300 update -qq && apt-get -o DPkg::Lock::Timeout=300 install -y "$TEMP_DEB"
       rm -f "$TEMP_DEB"
       CODE_BIN=$(command -v code 2>/dev/null || true)
     fi
@@ -187,10 +204,23 @@ EOF
 
   SUDOERS_FILE_PATH="/etc/sudoers.d/restart_code_server"
   log_info "Creating sudoers rule for ${REPOSITORY_OWNER} to run restart-code_server without password: ${SUDOERS_FILE_PATH}"
-  cat << EOF > "$SUDOERS_FILE_PATH"
+  # Stage in /etc/sudoers.d (same filesystem) and validate, then rename
+  # atomically: writing the live file in place exposes a half-written sudoers
+  # file, and one syntax error there breaks sudo for the whole VPS. sudo
+  # ignores includedir files whose name contains '.'.
+  local sudoers_tmp
+  sudoers_tmp=$(mktemp /etc/sudoers.d/.restart_code_server.XXXXXX)
+  cat << EOF > "$sudoers_tmp"
 ${REPOSITORY_OWNER} ALL=(ALL) NOPASSWD: ${RESTART_SCRIPT_PATH}
 EOF
-  chmod 440 "$SUDOERS_FILE_PATH"
+  chmod 440 "$sudoers_tmp"
+  chown root:root "$sudoers_tmp"
+  if ! visudo -cf "$sudoers_tmp" >/dev/null; then
+    rm -f "$sudoers_tmp"
+    log_error "Generated sudoers rule for ${SUDOERS_FILE_PATH} failed visudo validation. Keeping the existing file."
+    exit 1
+  fi
+  mv -f "$sudoers_tmp" "$SUDOERS_FILE_PATH"
 
   REVERSE_PROXY_TYPE=$(grep "^REVERSE_PROXY_TYPE=" "$ENV_FILE" 2>/dev/null | cut -d "=" -f 2 | sed 's/^[[:space:]\n]*//g; s/[[:space:]\n]*$//g' | tr '[:upper:]' '[:lower:]' || true)
   VSCODE_DOMAIN=$(grep "^VSCODE_SERVER_DOMAIN=" "$ENV_FILE" 2>/dev/null | cut -d "=" -f 2 | sed 's/^[[:space:]\n]*//g; s/[[:space:]\n]*$//g' || true)

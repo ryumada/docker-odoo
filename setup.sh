@@ -130,8 +130,10 @@ function createDataDir() {
 
   log_info "Create Odoo datadir... (path: $ODOO_DATADIR_SERVICE)"
 
+  # Shared by every deployment on the VPS: use -p, since parallel setups can
+  # both pass the -d check and the second plain mkdir fails with "File exists".
   if [ ! -d "$ODOO_DATADIR" ]; then
-    sudo mkdir "$ODOO_DATADIR"
+    sudo mkdir -p "$ODOO_DATADIR"
     sudo chown "$ODOO_LINUX_USER":"$ODOO_LINUX_USER" $ODOO_DATADIR
   fi
 
@@ -158,8 +160,10 @@ function createLogDir() {
 
   log_info "Create log directory... (path: $ODOO_LOG_DIR_SERVICE)"
 
+  # Shared by every deployment on the VPS: use -p, since parallel setups can
+  # both pass the -d check and the second plain mkdir fails with "File exists".
   if [ ! -d "$ODOO_LOG_DIR" ]; then
-    sudo mkdir $ODOO_LOG_DIR
+    sudo mkdir -p "$ODOO_LOG_DIR"
     sudo chown "$ODOO_LINUX_USER":"$ODOO_LINUX_USER" $ODOO_LOG_DIR
   fi
 
@@ -169,7 +173,7 @@ function createLogDir() {
   fi
 
   if [ ! -d "$ODOO_LOG_DIR/_utilities" ]; then
-    sudo mkdir "$ODOO_LOG_DIR/_utilities"
+    sudo mkdir -p "$ODOO_LOG_DIR/_utilities"
   fi
 
   writeLogDirVariableOnEnvFile
@@ -869,12 +873,24 @@ function isUserExist() {
 
   if ! id "$user_name" &>/dev/null; then
     log_info "Create a new $user_name user."
-    if sudo useradd -m -u "$user_id" -s /bin/bash "$user_name"; then
-      log_success "$user_name user created."
-    else
-      log_error "Failed to create $user_name user."
-      exit 1
-    fi
+    # Parallel setups on a fresh VPS race here: useradd fails with "already
+    # exists" or "cannot lock /etc/passwd" when another run gets there first.
+    # Treat a user created meanwhile as success, and retry while locked.
+    local attempt
+    for attempt in 1 2 3 4 5; do
+      if sudo useradd -m -u "$user_id" -s /bin/bash "$user_name"; then
+        log_success "$user_name user created."
+        return 0
+      fi
+      if id "$user_name" &>/dev/null; then
+        log_success "$user_name user was created by another setup running in parallel."
+        return 0
+      fi
+      log_warn "Failed to create $user_name user (attempt $attempt/5). Retrying in 2 seconds..."
+      sleep 2
+    done
+    log_error "Failed to create $user_name user."
+    exit 1
   else
     if [ "$(id -u "$user_name")" -ne "$user_id" ]; then
       log_error "$user_name user already exists but the user id is not $user_id."
@@ -932,11 +948,18 @@ function setPermissionFileToReadOnlyAndOnlyTo() {
 function setupAutoDevops() {
   isUserExist "$DEVOPS_USER" 7689
 
-  local temp_dir
-  temp_dir=$(mktemp -d)
-  local temp_file="$temp_dir/00-devops_permissions"
+  # This file is shared by every deployment on the VPS, so parallel setups
+  # (batch "Setup Me!") write it at the same time. Stage it inside
+  # /etc/sudoers.d (same filesystem) so the final `mv -f` is an atomic
+  # rename(2): a cross-filesystem mv from /tmp unlinks and recreates the
+  # target and fails with "File exists" when another run wins the race.
+  # sudo ignores includedir files whose name contains '.', so the staged
+  # file is never loaded half-written.
+  local target_file="/etc/sudoers.d/00-devops_permissions"
+  local temp_file
+  temp_file=$(sudo mktemp /etc/sudoers.d/.00-devops_permissions.XXXXXX)
 
-  cat <<EOF > "$temp_file"
+  sudo tee "$temp_file" >/dev/null <<EOF
 devops ALL=(devopsadmin) NOPASSWD: \\
   /usr/bin/git, \\
   /usr/bin/docker compose *, \\
@@ -952,8 +975,20 @@ EOF
 
   sudo chmod 440 "$temp_file"
   sudo chown root:root "$temp_file"
-  sudo mv "$temp_file" /etc/sudoers.d/00-devops_permissions
-  rm -rf "$temp_dir"
+
+  if sudo cmp -s "$temp_file" "$target_file"; then
+    sudo rm -f "$temp_file"
+    log_success "Sudoers file $target_file is already up to date."
+    return 0
+  fi
+
+  if ! sudo visudo -cf "$temp_file" >/dev/null; then
+    sudo rm -f "$temp_file"
+    log_error "Generated sudoers rules for $target_file failed visudo validation. Keeping the existing file."
+    return 1
+  fi
+
+  sudo mv -f "$temp_file" "$target_file"
 }
 
 function checkValidatorGitAccess() {

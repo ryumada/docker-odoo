@@ -184,12 +184,28 @@ EOF
     return 1
   fi
 
-  # Clean up legacy per-action sudoers files for this service to resolve sudoers limit
-  for old_sudoers in /etc/sudoers.d/01-*_as_root-${DOCKER_ODOO_APP_NAME//./_}-* /etc/sudoers.d/01-*-${DOCKER_ODOO_APP_NAME//./_}-*; do
-    if [ -f "$old_sudoers" ]; then
-      log_info "Removing legacy sudoers file: $old_sudoers"
-      rm -f "$old_sudoers"
-    fi
+  # Clean up legacy per-action sudoers files for this service to resolve sudoers limit.
+  # Legacy name: 01-<user>_as_root-<app>-<script> ('.' -> '_' in app and script;
+  # the first version kept the dots). Match each known legacy script name exactly:
+  # a loose glob like 01-*-<app>-* also matched OTHER deployments' consolidated
+  # files (service "absenly" deleted "01-mbs-absenly-stg").
+  local legacy_scripts=(
+    change_database change_faketime upgrade_modules git_addons_updater
+    git_odoo-base_updater list-databases download-backupdata unneutralize-database setup
+    "backupdata-$SERVICE_NAME" "databasecloner-$SERVICE_NAME" "deploy_release_candidate-$SERVICE_NAME"
+    "dump_database-$SERVICE_NAME" "export_filestore-$SERVICE_NAME" "restore_backupdata-$SERVICE_NAME"
+    "snapshot-$SERVICE_NAME"
+  )
+  local legacy_script old_sudoers
+  for legacy_script in "${legacy_scripts[@]}"; do
+    for old_sudoers in \
+      /etc/sudoers.d/01-*_as_root-"${DOCKER_ODOO_APP_NAME//./_}-${legacy_script//./_}" \
+      /etc/sudoers.d/01-*_as_root-"${DOCKER_ODOO_APP_NAME}-${legacy_script}"; do
+      if [ -f "$old_sudoers" ]; then
+        log_info "Removing legacy sudoers file: $old_sudoers"
+        rm -f "$old_sudoers"
+      fi
+    done
   done
 
   log_info "Installing consolidated sudoers file at $target_path..."
