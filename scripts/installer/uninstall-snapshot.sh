@@ -10,6 +10,9 @@ CURRENT_DIR=$(dirname "$(readlink -f "$0")")
 CURRENT_DIR_USER=$(stat -c '%U' "$CURRENT_DIR")
 PATH_TO_ODOO=$(sudo -u "$CURRENT_DIR_USER" git -C "$(dirname "$(readlink -f "$0")")" rev-parse --show-toplevel)
 SERVICE_NAME=$(basename "$PATH_TO_ODOO")
+# cron ignores /etc/cron.d files whose name has any character outside
+# [A-Za-z0-9_-] (e.g. a '.' in the service name), so cron file names use this.
+CRON_SERVICE_NAME="${SERVICE_NAME//[^A-Za-z0-9_-]/_}"
 
 # --- Logging Functions & Colors ---
 readonly COLOR_RESET="\033[0m"
@@ -59,7 +62,9 @@ function main() {
 
   log_info "Uninstalling snapshot utility for service: $SERVICE_NAME"
 
-  local CRON_FILE="/etc/cron.d/snapshot-$SERVICE_NAME"
+  local CRON_FILE="/etc/cron.d/snapshot-$CRON_SERVICE_NAME"
+  # Older installs wrote the raw service name (never run by cron if it had a dot).
+  rm -f -- "/etc/cron.d/snapshot-$SERVICE_NAME"
   local LOGROTATE_FILE="/etc/logrotate.d/snapshot-$SERVICE_NAME"
   local SOFTLINK_FILE="/usr/local/sbin/snapshot-$SERVICE_NAME"
   local SCRIPT_FILE="$PATH_TO_ODOO/scripts/snapshot-$SERVICE_NAME.sh"
@@ -67,8 +72,8 @@ function main() {
   if [ -f "$CRON_FILE" ]; then
     log_info "Removing cron job: $CRON_FILE"
     rm -f -- "$CRON_FILE"
-    log_info "Restarting cron service..."
-    systemctl restart cron || true
+    # No cron restart: cron re-reads /etc/cron.d by itself every minute, and
+    # parallel setups restarting it hit systemd's start limit and left cron stopped.
   fi
 
   if [ -f "$LOGROTATE_FILE" ]; then
@@ -84,10 +89,12 @@ function main() {
   rm -f -- "/usr/local/sbin/list-snapshot-$SERVICE_NAME" "/usr/local/sbin/download-snapshot-$SERVICE_NAME" "/usr/local/sbin/upload-snapshot-$SERVICE_NAME" "/usr/local/sbin/upload-temp-snapshots-$SERVICE_NAME"
 
   # The drill worker (validate-snapshot-worker.sh) goes with the snapshot utility
-  if [ -f "/etc/cron.d/validate-snapshot-$SERVICE_NAME" ]; then
-    log_info "Removing the drill worker cron job: /etc/cron.d/validate-snapshot-$SERVICE_NAME"
-    rm -f -- "/etc/cron.d/validate-snapshot-$SERVICE_NAME"
-    systemctl restart cron || true
+  rm -f -- "/etc/cron.d/validate-snapshot-$SERVICE_NAME"
+  if [ -f "/etc/cron.d/validate-snapshot-$CRON_SERVICE_NAME" ]; then
+    log_info "Removing the drill worker cron job: /etc/cron.d/validate-snapshot-$CRON_SERVICE_NAME"
+    rm -f -- "/etc/cron.d/validate-snapshot-$CRON_SERVICE_NAME"
+    # No cron restart: cron re-reads /etc/cron.d by itself every minute, and
+    # parallel setups restarting it hit systemd's start limit and left cron stopped.
   fi
   rm -f -- "/etc/logrotate.d/validate-snapshot-$SERVICE_NAME" "/usr/local/sbin/validate-snapshot-worker-$SERVICE_NAME" "/usr/local/sbin/validate-snapshot-$SERVICE_NAME"
 

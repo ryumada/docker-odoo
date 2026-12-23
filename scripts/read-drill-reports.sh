@@ -162,7 +162,7 @@ print(json.dumps({
     'settings': settings,
     'reports_dir': rdir,
     'reports_dir_exists': os.path.isdir(rdir),
-    'worker_installed': os.path.exists('/etc/cron.d/validate-snapshot-' + svc),
+    'worker_installed': os.path.exists('/etc/cron.d/validate-snapshot-' + re.sub(r'[^A-Za-z0-9_-]', '_', svc)),
     'worker_script': os.path.exists(os.path.join(dep, 'scripts', 'validate-snapshot-worker.sh')),
     'effective': effective(),
     'snapshot_status': read_snapshot_status(),

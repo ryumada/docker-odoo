@@ -10,6 +10,9 @@ CURRENT_DIR=$(dirname "$(readlink -f "$0")")
 CURRENT_DIR_USER=$(stat -c '%U' "$CURRENT_DIR")
 PATH_TO_ODOO=$(sudo -u "$CURRENT_DIR_USER" git -C "$CURRENT_DIR" rev-parse --show-toplevel)
 SERVICE_NAME=$(basename "$PATH_TO_ODOO")
+# cron ignores /etc/cron.d files whose name has any character outside
+# [A-Za-z0-9_-] (e.g. a '.' in the service name), so cron file names use this.
+CRON_SERVICE_NAME="${SERVICE_NAME//[^A-Za-z0-9_-]/_}"
 REPOSITORY_OWNER=$(stat -c '%U' "$PATH_TO_ODOO")
 
 # Paths
@@ -116,7 +119,7 @@ enable_long_process_mode() {
   log_info "Disabling auto-restart cron files under $CRON_DIR..."
   sudo mkdir -p "$CRON_DISABLED_DIR"
   local cron_count=0
-  for cron_file in "$CRON_DIR"/*"$SERVICE_NAME"*restart* "$CRON_DIR"/*odoo*restart*; do
+  for cron_file in "$CRON_DIR"/*"$CRON_SERVICE_NAME"*restart* "$CRON_DIR"/*odoo*restart*; do
     if [ -f "$cron_file" ]; then
       log_info "Moving $cron_file to $CRON_DISABLED_DIR/"
       sudo mv "$cron_file" "$CRON_DISABLED_DIR/"

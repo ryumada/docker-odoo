@@ -10,6 +10,9 @@ CURRENT_DIR=$(dirname "$(readlink -f "$0")")
 CURRENT_DIR_USER=$(stat -c '%U' "$CURRENT_DIR")
 PATH_TO_ODOO=$(sudo -u "$CURRENT_DIR_USER" git -C "$(dirname "$(readlink -f "$0")")" rev-parse --show-toplevel)
 SERVICE_NAME=$(basename "$PATH_TO_ODOO")
+# cron ignores /etc/cron.d files whose name has any character outside
+# [A-Za-z0-9_-] (e.g. a '.' in the service name), so cron file names use this.
+CRON_SERVICE_NAME="${SERVICE_NAME//[^A-Za-z0-9_-]/_}"
 REPOSITORY_OWNER=$(stat -c '%U' "$PATH_TO_ODOO")
 
 # Configuration
@@ -269,6 +272,7 @@ function main() {
   systemctl daemon-reload 2>/dev/null || true
   rm -f /usr/local/sbin/restart_${SERVICE_NAME}* /usr/local/sbin/restart-${SERVICE_NAME}* 2>/dev/null || true
   rm -f /etc/cron.d/restart_${SERVICE_NAME}* /etc/cron.d/restart-${SERVICE_NAME}* 2>/dev/null || true
+  rm -f "/etc/cron.d/restart_${CRON_SERVICE_NAME}" 2>/dev/null || true
   rm -f /etc/logrotate.d/restart_${SERVICE_NAME}* /etc/logrotate.d/restart-${SERVICE_NAME}* 2>/dev/null || true
   rm -f /etc/logrotate.d/${SERVICE_NAME}* 2>/dev/null || true
 

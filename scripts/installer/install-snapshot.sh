@@ -10,6 +10,9 @@ CURRENT_DIR=$(dirname "$(readlink -f "$0")")
 CURRENT_DIR_USER=$(stat -c '%U' "$CURRENT_DIR")
 PATH_TO_ODOO=$(sudo -u "$CURRENT_DIR_USER" git -C "$(dirname "$(readlink -f "$0")")" rev-parse --show-toplevel)
 SERVICE_NAME=$(basename "$PATH_TO_ODOO")
+# cron ignores /etc/cron.d files whose name has any character outside
+# [A-Za-z0-9_-] (e.g. a '.' in the service name), so cron file names use this.
+CRON_SERVICE_NAME="${SERVICE_NAME//[^A-Za-z0-9_-]/_}"
 REPOSITORY_OWNER=$(stat -c '%U' "$PATH_TO_ODOO")
 
 # Configuration
@@ -74,14 +77,18 @@ function installCronJob() {
   local SNAPSHOT_REMOTE_HOST="$5"
   local ENABLE_SNAPSHOT="$6"
 
-  local cron_target="/etc/cron.d/snapshot-$SERVICE_NAME"
+  local cron_target="/etc/cron.d/snapshot-$CRON_SERVICE_NAME"
+  # Older installs wrote the raw service name, which cron never ran if it had a dot.
+  if [ "$CRON_SERVICE_NAME" != "$SERVICE_NAME" ]; then
+    sudo rm -f "/etc/cron.d/snapshot-$SERVICE_NAME"
+  fi
 
   if [ -z "$SNAPSHOT_TIME_LIST" ]; then
     if [ -f "$cron_target" ]; then
       log_info "Removing existing snapshot cron job: $cron_target"
       sudo rm -f "$cron_target"
-      log_info "Restarting cron service..."
-      sudo systemctl restart cron || true
+      # No cron restart: cron re-reads /etc/cron.d by itself every minute, and
+      # parallel setups restarting it hit systemd's start limit and left cron stopped.
     fi
     log_info "SNAPSHOT_TIME is empty. Periodic snapshot cron is disabled (tool available for manual execution)."
     return 0
@@ -113,8 +120,9 @@ EOF
   sudo chown root:root "$cron_target"
   log_info "Change the permission of the snapshot file"
   sudo chmod 644 "$cron_target"
-  log_info "Restart the cron service"
-  sudo systemctl restart cron
+  # No cron restart: cron re-reads /etc/cron.d by itself every minute, and
+  # parallel setups restarting it hit systemd's start limit and left cron stopped.
+  log_info "cron picks up the snapshot job within a minute."
 }
 
 function resolveDrillDefaults() {
@@ -146,7 +154,11 @@ function installValidatorWorker() {
   # due (VALIDATOR_MIN_INTERVAL_HOURS). Installed when the worker is on (VALIDATOR_WORKER=true, or empty while
   # snapshots are on: see scripts/lib/drill_defaults.sh), removed otherwise.
   local enabled="$1"
-  local cron_target="/etc/cron.d/validate-snapshot-$SERVICE_NAME"
+  local cron_target="/etc/cron.d/validate-snapshot-$CRON_SERVICE_NAME"
+  # Older installs wrote the raw service name, which cron never ran if it had a dot.
+  if [ "$CRON_SERVICE_NAME" != "$SERVICE_NAME" ]; then
+    rm -f "/etc/cron.d/validate-snapshot-$SERVICE_NAME"
+  fi
   local logrotate_target="/etc/logrotate.d/validate-snapshot-$SERVICE_NAME"
   local link="/usr/local/sbin/validate-snapshot-worker-$SERVICE_NAME"
   local worker="$PATH_TO_ODOO/scripts/validate-snapshot-worker.sh"
@@ -156,7 +168,8 @@ function installValidatorWorker() {
     if [ -f "$cron_target" ]; then
       log_info "The drill worker is off: removing the drill worker cron job $cron_target"
       rm -f "$cron_target"
-      systemctl restart cron || true
+      # No cron restart: cron re-reads /etc/cron.d by itself every minute, and
+      # parallel setups restarting it hit systemd's start limit and left cron stopped.
     fi
     log_info "Drill worker is off (set VALIDATOR_WORKER=true, or leave it empty, in .env and re-run ./setup.sh to drill snapshots automatically)."
     return 0
@@ -206,7 +219,8 @@ EOF
   mv "$HOME/validate-snapshot-$SERVICE_NAME.logrotate" "$logrotate_target"
   chown root:root "$logrotate_target"
   chmod 644 "$logrotate_target"
-  systemctl restart cron || true
+  # No cron restart: cron re-reads /etc/cron.d by itself every minute, and
+  # parallel setups restarting it hit systemd's start limit and left cron stopped.
   log_success "Drill worker installed: $cron_target (log: $log_dir/validate-snapshot-$SERVICE_NAME.log; status: $link --status)"
 }
 

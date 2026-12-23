@@ -10,6 +10,9 @@ CURRENT_DIR=$(dirname "$(readlink -f "$0")")
 CURRENT_DIR_USER=$(stat -c '%U' "$CURRENT_DIR")
 PATH_TO_ODOO=$(sudo -u "$CURRENT_DIR_USER" git -C "$(dirname "$(readlink -f "$0")")" rev-parse --show-toplevel)
 SERVICE_NAME=$(basename "$PATH_TO_ODOO")
+# cron ignores /etc/cron.d files whose name has any character outside
+# [A-Za-z0-9_-] (e.g. a '.' in the service name), so cron file names use this.
+CRON_SERVICE_NAME="${SERVICE_NAME//[^A-Za-z0-9_-]/_}"
 REPOSITORY_OWNER=$(stat -c '%U' "$PATH_TO_ODOO")
 
 # Compatibility Alias
@@ -595,14 +598,18 @@ EOF
   chmod +x "/usr/local/sbin/restart_$SERVICE_NAME"
 
   # install cronjob
-  cat <<-EOF > "/etc/cron.d/restart_$SERVICE_NAME"
+  # Older installs wrote the raw service name, which cron never ran if it had a dot.
+  if [ "$CRON_SERVICE_NAME" != "$SERVICE_NAME" ]; then
+    rm -f "/etc/cron.d/restart_$SERVICE_NAME"
+  fi
+  cat <<-EOF > "/etc/cron.d/restart_$CRON_SERVICE_NAME"
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 
 5 3 * * * root "/usr/local/sbin/restart_$SERVICE_NAME"
 EOF
 
-  chmod 644 "/etc/cron.d/restart_$SERVICE_NAME"
+  chmod 644 "/etc/cron.d/restart_$CRON_SERVICE_NAME"
 
   #install logrotation for restart_$SERVICE_NAME.log
   cat <<-EOF > "/etc/logrotate.d/restart_$SERVICE_NAME"
@@ -1336,6 +1343,19 @@ function show_usage() {
   echo -e "===================================================================\n"
 }
 
+function validateServiceName() {
+  # SERVICE_NAME (the deployment folder name) is used in /etc/cron.d,
+  # /etc/sudoers.d and /etc/logrotate.d file names. cron and sudo silently
+  # ignore files whose name has a character outside [A-Za-z0-9_-] (e.g. '.'),
+  # so those jobs and rules would never take effect. Refuse such names.
+  if [[ ! "$SERVICE_NAME" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    log_error "Invalid deployment folder name: '$SERVICE_NAME' ($PATH_TO_ODOO)."
+    log_error "Only letters, digits, '_' and '-' are allowed: cron and sudo ignore files named with other characters (such as '.')."
+    log_error "Rename the folder, for example to '$CRON_SERVICE_NAME', then re-run setup.sh."
+    exit 1
+  fi
+}
+
 function main() {
   if [[ "$1" == "-h" || "$1" == "--help" ]]; then
     show_usage
@@ -1350,6 +1370,8 @@ function main() {
       log_error "Failed to elevate to root. Please run with sudo." # This will only run if exec fails
       exit 1
   fi
+
+  validateServiceName
 
   local SETUP_MODE="$1"
   local ENFORCE_BUILD_MODE="$2"
