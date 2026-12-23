@@ -1175,17 +1175,19 @@ function checkRegistryConnection() {
 
     # Basic heuristic to warn user if not logged in
     # This is not a blocker, just a warning
+    # Skipped when .env has registry credentials: setup logs in with them into a
+    # per-run DOCKER_CONFIG (see dockerLoginIsolated), not ~/.docker/config.json.
     if [[ "$registry" == *"index.docker.io"* ]] || [[ "$registry" != *"."* ]]; then
         # Docker Hub or official library
-        if ! grep -q "index.docker.io" ~/.docker/config.json 2>/dev/null; then
+        if [ -z "$DOCKER_PUSHPULL_USERNAME" ] && ! grep -q "index.docker.io" ~/.docker/config.json 2>/dev/null; then
              log_warn "It seems you are not logged into Docker Hub. Please ensure you are logged in ('docker login') if the repository is private." >&2
         fi
     elif [[ "$registry" == *"ghcr.io"* ]]; then
-         if ! grep -q "ghcr.io" ~/.docker/config.json 2>/dev/null; then
+         if [ -z "$DOCKER_PUSHPULL_USERNAME" ] && ! grep -q "ghcr.io" ~/.docker/config.json 2>/dev/null; then
              log_warn "It seems you are not logged into GitHub Container Registry. Please ensure you are logged in." >&2
          fi
     elif [[ "$registry" == *"gitlab.com"* ]]; then
-         if ! grep -q "gitlab.com" ~/.docker/config.json 2>/dev/null; then
+         if [ -z "$DOCKER_PUSHPULL_USERNAME" ] && ! grep -q "gitlab.com" ~/.docker/config.json 2>/dev/null; then
              log_warn "It seems you are not logged into GitLab Registry. Please ensure you are logged in." >&2
          fi
     else
@@ -1197,6 +1199,51 @@ function checkRegistryConnection() {
     # Proceed anyway, checking "if connection is already successful" implies we trust the environment or just try.
     log_info "Registry connection check passed (soft check)." >&2
     echo "$registry"
+}
+
+# Per-run Docker client config dir (DOCKER_CONFIG).
+# Every deployment on one VPS runs docker as the same $REPOSITORY_OWNER and so
+# shares ~/.docker/config.json. Parallel setups (e.g. batch "Setup Me!") then
+# race: one run's `docker login` overwrites another's registry token and one
+# run's `docker logout` wipes it mid-pull, giving "access forbidden".
+# Each run logs in into its own temp dir instead, removed on exit.
+ISOLATED_DOCKER_CONFIG=""
+
+function cleanupIsolatedDockerConfig() {
+    if [ -n "$ISOLATED_DOCKER_CONFIG" ] && [ -d "$ISOLATED_DOCKER_CONFIG" ]; then
+        rm -rf "$ISOLATED_DOCKER_CONFIG"
+    fi
+    ISOLATED_DOCKER_CONFIG=""
+}
+
+function createIsolatedDockerConfig() {
+    cleanupIsolatedDockerConfig
+    ISOLATED_DOCKER_CONFIG=$(sudo -u "$REPOSITORY_OWNER" mktemp -d -t depcon-docker-config.XXXXXX)
+    trap cleanupIsolatedDockerConfig EXIT
+
+    # Keep CLI plugins (compose, buildx) installed per-user under ~/.docker
+    # resolvable, since docker looks them up in $DOCKER_CONFIG/cli-plugins.
+    local owner_home
+    owner_home=$(eval echo "~$REPOSITORY_OWNER")
+    if [ -d "$owner_home/.docker/cli-plugins" ]; then
+        sudo -u "$REPOSITORY_OWNER" ln -s "$owner_home/.docker/cli-plugins" "$ISOLATED_DOCKER_CONFIG/cli-plugins"
+    fi
+}
+
+# Run a command as $REPOSITORY_OWNER, using the per-run DOCKER_CONFIG if one
+# was created. Leading VAR=value arguments are passed through `env`.
+function runAsOwnerWithDockerConfig() {
+    local -a env_args=()
+    if [ -n "$ISOLATED_DOCKER_CONFIG" ]; then
+        env_args+=("DOCKER_CONFIG=$ISOLATED_DOCKER_CONFIG")
+    fi
+    sudo -u "$REPOSITORY_OWNER" env "${env_args[@]}" "$@"
+}
+
+# Usage: dockerLoginIsolated <registry> <username> <password>
+function dockerLoginIsolated() {
+    createIsolatedDockerConfig
+    printf '%s' "$3" | runAsOwnerWithDockerConfig docker login "$1" -u "$2" --password-stdin
 }
 
 function prepareOdooSources() {
@@ -1599,7 +1646,7 @@ function main() {
         local did_push_login=false
         if [ -n "$DOCKER_PUSHPULL_USERNAME" ] && [ -n "$DOCKER_PUSH_KEY" ]; then
             log_info "0. Logging in to registry for push..."
-            if sudo -u "$REPOSITORY_OWNER" docker login "$DOCKER_REGISTRY_PROVIDER" -u "$DOCKER_PUSHPULL_USERNAME" -p "$DOCKER_PUSH_KEY"; then
+            if dockerLoginIsolated "$DOCKER_REGISTRY_PROVIDER" "$DOCKER_PUSHPULL_USERNAME" "$DOCKER_PUSH_KEY"; then
                 log_success "Docker login for push successful."
                 did_push_login=true
             else
@@ -1609,13 +1656,13 @@ function main() {
         fi
 
         log_info "1. Building image..."
-        if sudo -u "$REPOSITORY_OWNER" CURRENT_IMAGE_VERSION="$CURRENT_IMAGE_VERSION" ODOO_IMAGE_NAME="$ODOO_IMAGE_NAME" docker compose build; then
+        if runAsOwnerWithDockerConfig CURRENT_IMAGE_VERSION="$CURRENT_IMAGE_VERSION" ODOO_IMAGE_NAME="$ODOO_IMAGE_NAME" docker compose build; then
             log_success "Image built successfully."
         else
             log_error "Build failed."
             if [ "$did_push_login" = true ]; then
-                log_info "Logging out of registry..."
-                sudo -u "$REPOSITORY_OWNER" docker logout "$DOCKER_REGISTRY_PROVIDER"
+                log_info "Removing temporary registry credentials..."
+                cleanupIsolatedDockerConfig
             fi
             exit 1
         fi
@@ -1628,7 +1675,7 @@ function main() {
 
 
         log_info "3. Pushing image to $TARGET_IMAGE..."
-        if sudo -u "$REPOSITORY_OWNER" docker push "$TARGET_IMAGE"; then
+        if runAsOwnerWithDockerConfig docker push "$TARGET_IMAGE"; then
             log_success "Image pushed successfully!"
 
             # Dual Tagging: If we pushed a specific version, also update 'latest'
@@ -1637,8 +1684,8 @@ function main() {
                 LATEST_TAG="${BASIC_IMAGE_NAME}:latest"
                 log_info "Dual Tagging: Also pushing $LATEST_TAG..."
 
-                if sudo -u "$REPOSITORY_OWNER" docker tag "$TARGET_IMAGE" "$LATEST_TAG"; then
-                    if sudo -u "$REPOSITORY_OWNER" docker push "$LATEST_TAG"; then
+                if runAsOwnerWithDockerConfig docker tag "$TARGET_IMAGE" "$LATEST_TAG"; then
+                    if runAsOwnerWithDockerConfig docker push "$LATEST_TAG"; then
                         log_success "Latest tag pushed successfully!"
                     else
                         log_warn "Failed to push 'latest' tag. Detailed error above."
@@ -1654,22 +1701,22 @@ function main() {
             else
                 log_error "Failed to bump image version."
                 if [ "$did_push_login" = true ]; then
-                    log_info "Logging out of registry..."
-                    sudo -u "$REPOSITORY_OWNER" docker logout "$DOCKER_REGISTRY_PROVIDER"
+                    log_info "Removing temporary registry credentials..."
+                    cleanupIsolatedDockerConfig
                 fi
                 exit 1
             fi
 
             if [ "$did_push_login" = true ]; then
-                log_info "Logging out of registry..."
-                sudo -u "$REPOSITORY_OWNER" docker logout "$DOCKER_REGISTRY_PROVIDER"
+                log_info "Removing temporary registry credentials..."
+                cleanupIsolatedDockerConfig
             fi
         else
             log_error "Detailed push error usually involves authentication or permission."
             log_error "Failed to push image."
             if [ "$did_push_login" = true ]; then
-                log_info "Logging out of registry..."
-                sudo -u "$REPOSITORY_OWNER" docker logout "$DOCKER_REGISTRY_PROVIDER"
+                log_info "Removing temporary registry credentials..."
+                cleanupIsolatedDockerConfig
             fi
             exit 1
         fi
@@ -1680,7 +1727,7 @@ function main() {
         local did_pull_login=false
         if [ -n "$DOCKER_PUSHPULL_USERNAME" ] && [ -n "$DOCKER_PULL_KEY" ]; then
             log_info "0. Logging in to registry for pull..."
-            if sudo -u "$REPOSITORY_OWNER" docker login "$DOCKER_REGISTRY_PROVIDER" -u "$DOCKER_PUSHPULL_USERNAME" -p "$DOCKER_PULL_KEY"; then
+            if dockerLoginIsolated "$DOCKER_REGISTRY_PROVIDER" "$DOCKER_PUSHPULL_USERNAME" "$DOCKER_PULL_KEY"; then
                 log_success "Docker login for pull successful."
                 did_pull_login=true
             else
@@ -1690,18 +1737,18 @@ function main() {
         fi
 
         log_info "1. Pulling image $ODOO_IMAGE_NAME:${CURRENT_IMAGE_VERSION}..."
-        if sudo -u "$REPOSITORY_OWNER" docker compose pull; then
+        if runAsOwnerWithDockerConfig docker compose pull; then
             log_success "Image pulled successfully."
             log_info "Now run: 'docker compose up -d'"
             if [ "$did_pull_login" = true ]; then
-                log_info "Logging out of registry..."
-                sudo -u "$REPOSITORY_OWNER" docker logout "$DOCKER_REGISTRY_PROVIDER"
+                log_info "Removing temporary registry credentials..."
+                cleanupIsolatedDockerConfig
             fi
         else
             log_error "Pull failed."
             if [ "$did_pull_login" = true ]; then
-                log_info "Logging out of registry..."
-                sudo -u "$REPOSITORY_OWNER" docker logout "$DOCKER_REGISTRY_PROVIDER"
+                log_info "Removing temporary registry credentials..."
+                cleanupIsolatedDockerConfig
             fi
             exit 1
         fi
