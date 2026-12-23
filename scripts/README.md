@@ -104,6 +104,36 @@ Run directly from the repository root:
 <details>
 <summary>
 
+# Odoo Worker Monitor
+
+</summary>
+
+Shows each Odoo process's virtual memory (VMS, what Odoo enforces) and RSS against `LIMIT_MEMORY_SOFT` / `LIMIT_MEMORY_HARD`, the requests each HTTP worker has served against `LIMIT_REQUEST`, and the limit and timeout events in the Odoo log. Read-only and stateless: processes are read from the host's `/proc` (nothing runs inside the container), requests and events from the active Odoo log.
+
+```bash
+# Snapshot table (events of the last 24h)
+sudo ./scripts/odoo-worker-monitor.sh
+
+# Redraw every 5 seconds
+sudo ./scripts/odoo-worker-monitor.sh --watch 5
+
+# JSON for SudoDevOps Deployment Control, events since a given time (UTC)
+sudo ./scripts/odoo-worker-monitor.sh --json --since 2026-12-23T03:00:00Z
+```
+
+- **Roles:** `master`, `gevent` (its command line has `gevent`), `http` and `cron` (from the `Worker WorkerHTTP/WorkerCron (pid) alive` log lines). A worker whose start is no longer in the active log shows as `unknown_worker`.
+- **Limits** come from the running master's command line, i.e. what Odoo uses now. `config_drift` lists the `.env` values that differ from them (a restart is pending). Gevent uses `limit_memory_soft_gevent` / `limit_memory_hard_gevent` when set, otherwise the worker limits. `rlimit_as` is the hard limit applied to the process (Odoo sets it after a worker's first request).
+- **Requests** are the `werkzeug` access lines of each worker since it started. `~` (JSON `count_partial`) marks a worker older than the active log: the count is a lower bound. Cron workers have no request count.
+- **Events:** `soft_limit`, `gevent_soft_limit`, `hard_limit` (`MemoryError`), `max_request`, `cpu_timeout`, `real_timeout`, each with the last 5 matching lines.
+- **Status** (exit code 0): `ok`, `container_down`, `threaded_mode` (`WORKERS=0`, Odoo does not enforce memory limits), `debug_mode` (debugpy), `log_unreadable` (memory still reported). Exit 2 = bad arguments, 4 = `.env` missing.
+- Large VMS with a much smaller RSS is reserved address space (malloc arenas), not RAM in use: `MALLOC_ARENA_MAX` lowers it.
+- The log scan stops at 512 MiB (`WORKER_MONITOR_MAX_SCAN_MB`). Tested by `./tests/test_odoo_worker_monitor.sh`.
+
+</details>
+
+<details>
+<summary>
+
 # Database Cloner
 
 </summary>
