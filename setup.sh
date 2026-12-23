@@ -1288,6 +1288,83 @@ function dockerLoginIsolated() {
     printf '%s' "$3" | runAsOwnerWithDockerConfig docker login "$1" -u "$2" --password-stdin
 }
 
+# Host-wide limit on parallel registry pulls. Batch "Setup Me!" runs many
+# setups at once on one VPS, and that many simultaneous `docker compose pull`
+# make the registry (GitLab) answer 429 Too Many Requests. Each pull takes one
+# of DOCKER_PULL_MAX_PARALLEL slots, a flock on /run/lock/depcon-docker-pull.<n>.lock,
+# and waits for a free one. The kernel frees a slot when its holder exits,
+# even on crash or kill -9.
+DOCKER_PULL_SLOT_FD=""
+
+function readEnvSetting() {  # usage: readEnvSetting <KEY> <default>
+    local value
+    value=$(grep "^$1=" "$REPOSITORY_DIRPATH/.env" 2>/dev/null | tail -n 1 | cut -d "=" -f 2- | sed 's/[[:space:]]*#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//' || true)
+    echo "${value:-$2}"
+}
+
+function acquireDockerPullSlot() {
+    local max_parallel timeout waited=0 slot fd
+    max_parallel=$(readEnvSetting DOCKER_PULL_MAX_PARALLEL 2)
+    timeout=$(readEnvSetting DOCKER_PULL_SLOT_TIMEOUT 3600)
+    [[ "$max_parallel" =~ ^[1-9][0-9]*$ ]] || max_parallel=2
+    [[ "$timeout" =~ ^[0-9]+$ ]] || timeout=3600
+
+    while true; do
+        for ((slot = 1; slot <= max_parallel; slot++)); do
+            exec {fd}>"/run/lock/depcon-docker-pull.$slot.lock"
+            if flock -n "$fd"; then
+                DOCKER_PULL_SLOT_FD=$fd
+                log_info "Got docker pull slot $slot of $max_parallel on this host."
+                return 0
+            fi
+            { exec {fd}>&-; } 2>/dev/null
+        done
+        if [ "$waited" -eq 0 ]; then
+            log_info "All $max_parallel docker pull slots on this host are busy. Waiting for one to free up..."
+        fi
+        if [ "$waited" -ge "$timeout" ]; then
+            log_error "Timed out after ${timeout}s waiting for a docker pull slot."
+            return 1
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+}
+
+function releaseDockerPullSlot() {
+    if [ -n "$DOCKER_PULL_SLOT_FD" ]; then
+        { exec {DOCKER_PULL_SLOT_FD}>&-; } 2>/dev/null
+        DOCKER_PULL_SLOT_FD=""
+    fi
+}
+
+# `docker compose pull` inside a pull slot. Retries with growing backoff (plus
+# jitter, so waiting runs don't retry in lockstep) only on rate limiting (429)
+# and transient network errors; auth errors (401/403) fail at once.
+function dockerComposePullThrottled() {
+    local max_attempts=5 attempt rc delay pull_log
+    pull_log=$(mktemp)
+    acquireDockerPullSlot || { rm -f "$pull_log"; return 1; }
+    for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+        # The child must not inherit the slot fd, or a lingering child would keep the slot.
+        runAsOwnerWithDockerConfig docker compose pull {DOCKER_PULL_SLOT_FD}>&- 2>&1 | tee "$pull_log"
+        rc=${PIPESTATUS[0]}
+        if [ "$rc" -eq 0 ]; then
+            break
+        fi
+        if [ "$attempt" -lt "$max_attempts" ] && grep -qiE '429|too many requests|toomanyrequests|rate limit|i/o timeout|TLS handshake timeout|connection reset|502 Bad Gateway|503 Service Unavailable|504 Gateway' "$pull_log"; then
+            delay=$((30 * attempt + RANDOM % 15))
+            log_warn "Pull hit a rate limit or a transient network error (attempt $attempt/$max_attempts). Retrying in ${delay}s..."
+            sleep "$delay"
+        else
+            break
+        fi
+    done
+    releaseDockerPullSlot
+    rm -f "$pull_log"
+    return "$rc"
+}
+
 function prepareOdooSources() {
   if isSubDirectoryExists "$GIT_DIR" "" "No directories found inside $GIT_DIR. That means no Odoo custom module will be added to your Odoo image."; then
     checkGitRepositories "$GIT_DIR"
@@ -1794,7 +1871,7 @@ function main() {
         fi
 
         log_info "1. Pulling image $ODOO_IMAGE_NAME:${CURRENT_IMAGE_VERSION}..."
-        if runAsOwnerWithDockerConfig docker compose pull; then
+        if dockerComposePullThrottled; then
             log_success "Image pulled successfully."
             log_info "Now run: 'docker compose up -d'"
             if [ "$did_pull_login" = true ]; then

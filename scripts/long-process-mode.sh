@@ -73,6 +73,71 @@ get_env_param() {
   fi
 }
 
+# CRON_DISABLED_DIR is shared by every deployment on this VPS. Only this
+# service's restart_<svc> cron is moved, plus the shared restart_postgres (a
+# postgres restart also kills a long job). restart_postgres stays disabled while
+# ANY deployment is in Long Process Mode: each one holds it with a marker file
+# in POSTGRES_HOLDERS_DIR, and the last one to disable the mode restores it.
+# All of it runs under a host-wide lock so parallel runs cannot interleave.
+POSTGRES_RESTART_CRON="restart_postgres"
+POSTGRES_HOLDERS_DIR="$CRON_DISABLED_DIR/.postgres-holders"
+LONG_PROCESS_CRON_LOCK="/run/lock/depcon-long-process-cron.lock"
+
+disable_restart_crons() {
+  {
+    if ! flock -w 60 9; then
+      log_error "Timed out waiting for lock $LONG_PROCESS_CRON_LOCK."
+      exit 1
+    fi
+    log_info "Disabling auto-restart cron files under $CRON_DIR..."
+    sudo mkdir -p "$POSTGRES_HOLDERS_DIR"
+    local cron_count=0 cron_name
+    sudo touch "$POSTGRES_HOLDERS_DIR/$CRON_SERVICE_NAME"
+    for cron_name in "restart_$CRON_SERVICE_NAME" "$POSTGRES_RESTART_CRON"; do
+      if [ -f "$CRON_DIR/$cron_name" ]; then
+        log_info "Moving $CRON_DIR/$cron_name to $CRON_DISABLED_DIR/"
+        sudo mv -f "$CRON_DIR/$cron_name" "$CRON_DISABLED_DIR/"
+        cron_count=$((cron_count + 1))
+      fi
+    done
+    if [ "$cron_count" -eq 0 ]; then
+      log_info "No restart cron files to disable in $CRON_DIR (already disabled or not installed)."
+    else
+      log_success "Disabled $cron_count restart cron file(s)."
+    fi
+  } 9>"$LONG_PROCESS_CRON_LOCK"
+}
+
+restore_restart_crons() {
+  {
+    if ! flock -w 60 9; then
+      log_error "Timed out waiting for lock $LONG_PROCESS_CRON_LOCK."
+      exit 1
+    fi
+    local cron_count=0
+    if [ -f "$CRON_DISABLED_DIR/restart_$CRON_SERVICE_NAME" ]; then
+      log_info "Restoring restart_$CRON_SERVICE_NAME to $CRON_DIR/"
+      sudo mv -f "$CRON_DISABLED_DIR/restart_$CRON_SERVICE_NAME" "$CRON_DIR/"
+      cron_count=$((cron_count + 1))
+    fi
+    sudo rm -f "$POSTGRES_HOLDERS_DIR/$CRON_SERVICE_NAME"
+    if [ -f "$CRON_DISABLED_DIR/$POSTGRES_RESTART_CRON" ]; then
+      local holders
+      holders=$(ls -A "$POSTGRES_HOLDERS_DIR" 2>/dev/null | tr '\n' ' ')
+      if [ -z "$holders" ]; then
+        log_info "Restoring $POSTGRES_RESTART_CRON to $CRON_DIR/"
+        sudo mv -f "$CRON_DISABLED_DIR/$POSTGRES_RESTART_CRON" "$CRON_DIR/"
+        cron_count=$((cron_count + 1))
+      else
+        log_info "$POSTGRES_RESTART_CRON stays disabled: still in Long Process Mode: $holders"
+      fi
+    fi
+    sudo rmdir "$POSTGRES_HOLDERS_DIR" 2>/dev/null || true
+    sudo rmdir "$CRON_DISABLED_DIR" 2>/dev/null || true
+    log_success "Restored $cron_count restart cron file(s)."
+  } 9>"$LONG_PROCESS_CRON_LOCK"
+}
+
 enable_long_process_mode() {
   if [ -f "$BAK_ENV_FILE" ]; then
     log_warn "Long Process Mode is already ENABLED (backup file $BAK_ENV_FILE exists)."
@@ -116,22 +181,7 @@ enable_long_process_mode() {
   fi
 
   # 4. Disable restart cron scripts in /etc/cron.d/
-  log_info "Disabling auto-restart cron files under $CRON_DIR..."
-  sudo mkdir -p "$CRON_DISABLED_DIR"
-  local cron_count=0
-  for cron_file in "$CRON_DIR"/*"$CRON_SERVICE_NAME"*restart* "$CRON_DIR"/*odoo*restart*; do
-    if [ -f "$cron_file" ]; then
-      log_info "Moving $cron_file to $CRON_DISABLED_DIR/"
-      sudo mv "$cron_file" "$CRON_DISABLED_DIR/"
-      cron_count=$((cron_count + 1))
-    fi
-  done
-
-  if [ "$cron_count" -eq 0 ]; then
-    log_info "No matching restart cron files found in $CRON_DIR."
-  else
-    log_success "Disabled $cron_count restart cron file(s)."
-  fi
+  disable_restart_crons
 
   log_success "48-Hour Long Process Mode is now ENABLED."
   log_info "Remember to run './scripts/long-process-mode.sh disable' when finished."
@@ -164,19 +214,7 @@ disable_long_process_mode() {
   fi
 
   # 3. Restore restart cron scripts to /etc/cron.d/
-  if [ -d "$CRON_DISABLED_DIR" ]; then
-    log_info "Restoring restart cron files to $CRON_DIR..."
-    local cron_count=0
-    for cron_file in "$CRON_DISABLED_DIR"/*; do
-      if [ -f "$cron_file" ]; then
-        log_info "Restoring $cron_file to $CRON_DIR/"
-        sudo mv "$cron_file" "$CRON_DIR/"
-        cron_count=$((cron_count + 1))
-      fi
-    done
-    sudo rmdir "$CRON_DISABLED_DIR" 2>/dev/null || true
-    log_success "Restored $cron_count restart cron file(s)."
-  fi
+  restore_restart_crons
 
   log_success "Long Process Mode has been DISABLED. Standard configuration restored."
 }
@@ -207,6 +245,9 @@ show_status() {
   echo " Disabled Restart Cron Directory:"
   if [ -d "$CRON_DISABLED_DIR" ] && [ "$(ls -A "$CRON_DISABLED_DIR" 2>/dev/null)" ]; then
     ls -l "$CRON_DISABLED_DIR"
+    if [ -d "$POSTGRES_HOLDERS_DIR" ] && [ "$(ls -A "$POSTGRES_HOLDERS_DIR" 2>/dev/null)" ]; then
+      echo "  restart_postgres held disabled by: $(ls -A "$POSTGRES_HOLDERS_DIR" | tr '\n' ' ')"
+    fi
   else
     echo "  (No disabled cron files)"
   fi

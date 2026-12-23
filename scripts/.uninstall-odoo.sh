@@ -252,11 +252,28 @@ function main() {
     done
   done
 
-  log_info "Removing datadirs under /var/lib/odoo/${SERVICE_NAME}*"
-  rm -rf /var/lib/odoo/${SERVICE_NAME} /var/lib/odoo/${SERVICE_NAME}-* 2>/dev/null || true
+  # Exact names only: <svc> and <svc>-<dep> for this repo's own deployment
+  # profiles. A wildcard such as /var/lib/odoo/${SERVICE_NAME}-* also matched
+  # OTHER deployments on this VPS (uninstalling "absenly" removed the data of
+  # "absenly-stg").
+  local -a INSTANCE_NAMES=("$SERVICE_NAME")
+  local ACTIVE_DEP
+  ACTIVE_DEP=$(grep "^ACTIVE_DEPLOYMENT=" "$PATH_TO_ODOO/.env" 2>/dev/null | cut -d '=' -f2- | sed 's/[[:space:]]*#.*//' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s/^["'\'']//;s/["'\'']$//')
+  for dep in "${DEP_ARR[@]}" ${ACTIVE_DEP:+"$ACTIVE_DEP"}; do
+    INSTANCE_NAMES+=("${SERVICE_NAME}-${dep}")
+  done
 
-  log_info "Removing logdirs under /var/log/odoo/${SERVICE_NAME}*"
-  rm -rf /var/log/odoo/${SERVICE_NAME} /var/log/odoo/${SERVICE_NAME}-* 2>/dev/null || true
+  local instance
+  for instance in "${INSTANCE_NAMES[@]}"; do
+    if [ -d "/var/lib/odoo/$instance" ]; then
+      log_info "Removing datadir /var/lib/odoo/$instance"
+      rm -rf -- "/var/lib/odoo/$instance"
+    fi
+    if [ -d "/var/log/odoo/$instance" ]; then
+      log_info "Removing logdir /var/log/odoo/$instance"
+      rm -rf -- "/var/log/odoo/$instance"
+    fi
+  done
 
   log_info "Removing backup/clone/snapshot scripts and soft-links..."
   rm -f -- "$BACKUPDATA_SCRIPT_FILE" "$PATH_TO_ODOO/scripts/backupdata-$SERVICE_NAME" "/usr/local/sbin/backupdata-$SERVICE_NAME" 2>/dev/null || true
@@ -270,11 +287,14 @@ function main() {
   rm -f "/usr/local/sbin/restart-code_server" 2>/dev/null || true
   rm -f "$(eval echo "~${REPOSITORY_OWNER}")/vscode-server-token.txt" 2>/dev/null || true
   systemctl daemon-reload 2>/dev/null || true
-  rm -f /usr/local/sbin/restart_${SERVICE_NAME}* /usr/local/sbin/restart-${SERVICE_NAME}* 2>/dev/null || true
-  rm -f /etc/cron.d/restart_${SERVICE_NAME}* /etc/cron.d/restart-${SERVICE_NAME}* 2>/dev/null || true
-  rm -f "/etc/cron.d/restart_${CRON_SERVICE_NAME}" 2>/dev/null || true
-  rm -f /etc/logrotate.d/restart_${SERVICE_NAME}* /etc/logrotate.d/restart-${SERVICE_NAME}* 2>/dev/null || true
-  rm -f /etc/logrotate.d/${SERVICE_NAME}* 2>/dev/null || true
+  # Exact names only (see INSTANCE_NAMES above): prefix wildcards such as
+  # restart_${SERVICE_NAME}* also deleted other deployments' files.
+  rm -f -- "/usr/local/sbin/restart_${SERVICE_NAME}" "/usr/local/sbin/restart-${SERVICE_NAME}" 2>/dev/null || true
+  rm -f -- "/etc/cron.d/restart_${SERVICE_NAME}" "/etc/cron.d/restart-${SERVICE_NAME}" "/etc/cron.d/restart_${CRON_SERVICE_NAME}" 2>/dev/null || true
+  rm -f -- "/etc/logrotate.d/restart_${SERVICE_NAME}" "/etc/logrotate.d/restart-${SERVICE_NAME}" 2>/dev/null || true
+  for instance in "${INSTANCE_NAMES[@]}"; do
+    rm -f -- "/etc/logrotate.d/$instance" 2>/dev/null || true
+  done
 
   for FILEPATH_TO_REMOVE in "${FILEPATHS_TO_REMOVE[@]}"; do
     removeWithPrompt "$FILEPATH_TO_REMOVE"
