@@ -142,6 +142,11 @@ suite_worker() {
   check_wk "24h later, no new snapshot" 0
   check_eq "nothing drilled (--unless-checksum)" 1 "$(wreports)"
   check_grep "the drill says why" "$WK_LOG" "is the snapshot the last drill already proved"
+  check_eq "the skip notes the recheck (sha of the proven snapshot)" "$(cut -d' ' -f1 "$a.sha256") pass" \
+    "$(rj "$T/wwork/checks/app.json" 'r["sha256"] + " " + r["proven_result"]')"
+  check_eq "recheck note is not a report" 1 "$(wreports)"
+  wk sameagain-status-recheck VALIDATOR_WORKER=true -- --status
+  check_grep "--status: last recheck" "$WK_LOG.out" "Last recheck:"
   wk sameagain-status VALIDATOR_WORKER=true -- --status
   check_grep "--status: names the proved snapshot" "$WK_LOG.out" "Already proved:    sha256 $(cut -d' ' -f1 "$a.sha256")"
   b=$(local_put 20260301-000000)

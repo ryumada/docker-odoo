@@ -155,6 +155,20 @@ def read_snapshot_status():
         'last_gdrive_error': st.get('last_gdrive_error'),
     }
 
+def read_recheck():
+    # validate-snapshot-worker.sh's note that the newest snapshot is still the one the last pass or fail proved
+    p = os.path.join(wd, 'checks', svc + '.json')
+    try:
+        if os.path.islink(p) or os.path.getsize(p) > 10000:
+            return None
+        with open(p) as f:
+            r = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(r, dict) or r.get('service') != svc:
+        return None
+    return {k: r.get(k) for k in ('sha256', 'checked_at', 'proven_result', 'proven_started_at')}
+
 print(json.dumps({
     'schema': 1,
     'service': svc,
@@ -166,6 +180,7 @@ print(json.dumps({
     'worker_script': os.path.exists(os.path.join(dep, 'scripts', 'validate-snapshot-worker.sh')),
     'effective': effective(),
     'snapshot_status': read_snapshot_status(),
+    'recheck': read_recheck(),
     'runs': runs[-LIMIT:],
 }))
 PY

@@ -121,6 +121,20 @@ HOME="$HOME_DIR" "$DEP/scripts/read-drill-reports.sh" > "$T/out" 2>/dev/null
 check_eq "reads snapshot_status from ~/.odoo-snapshots/<svc>/status.json" "2026-12-16T04:00:00Z success 2026-12-16T04:05:00Z 1AbCd" \
   "$(get "d['snapshot_status']['last_run_at'], d['snapshot_status']['last_run_status'], d['snapshot_status']['last_gdrive_upload_at'], d['snapshot_status']['last_gdrive_file_id']" | tr -d "(),'")"
 
+section "recheck note of the drill worker (~/.odoo-validator/checks/<svc>.json)"
+HOME="$HOME_DIR" "$DEP/scripts/read-drill-reports.sh" > "$T/out" 2>/dev/null
+check_eq "no note yet: recheck is null" "None" "$(get "d['recheck']")"
+mkdir -p "$HOME_DIR/.odoo-validator/checks"
+printf '{"schema":1,"service":"my-dep","sha256":"%s","proven_result":"pass","proven_started_at":"2026-11-09T01:00:00Z","checked_at":"2026-11-10T02:47:00Z","source":"x"}\n' \
+  "$(printf 'a%.0s' $(seq 64))" > "$HOME_DIR/.odoo-validator/checks/my-dep.json"
+HOME="$HOME_DIR" "$DEP/scripts/read-drill-reports.sh" > "$T/out" 2>/dev/null
+check_eq "the note is passed on" "2026-11-10T02:47:00Z pass 64" "$(get "d['recheck']['checked_at'], d['recheck']['proven_result'], len(d['recheck']['sha256'])" | tr -d "(),'")"
+check_eq "the source text stays on the server" "False" "$(get "'source' in d['recheck']")"
+printf '{"schema":1,"service":"other","sha256":"x","checked_at":"2026-11-10T02:47:00Z"}\n' > "$HOME_DIR/.odoo-validator/checks/my-dep.json"
+HOME="$HOME_DIR" "$DEP/scripts/read-drill-reports.sh" > "$T/out" 2>/dev/null
+check_eq "a note of another deployment is ignored" "None" "$(get "d['recheck']")"
+rm -rf "$HOME_DIR/.odoo-validator/checks"
+
 section "run as root for another owner: reads as that owner"
 if [ "$(id -u)" -ne 0 ]; then
   skip "owner switch" "needs root (run the test with sudo)"

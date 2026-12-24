@@ -15,7 +15,9 @@ set -o pipefail
 #      and the inbox on: SNAPSHOT_VALIDATOR_INBOX=true, or empty with a Secondary VPS). No download.
 #   2. Otherwise the newest snapshot where the snapshot tool stores them: Google Drive (--drive), GCS
 #      (--gcs), the copy kept on the Secondary VPS, or the newest folder in this host's local archives,
-#      skipped (--unless-checksum) when it is the snapshot the last pass or fail already proved.
+#      skipped (--unless-checksum) when it is the snapshot the last pass or fail already proved. That skip
+#      writes a recheck note (~<owner>/.odoo-validator/checks/<service>.json: sha256 and time), so the
+#      proof stays current while the snapshot does not change (read-drill-reports.sh passes it on).
 # Nothing to drill is not an error: the worker exits 0 and tries again at the next tick.
 # VALIDATOR_LOCAL_SNAPSHOTS_DIR (default ~<owner>/.odoo-snapshots) says where local snapshots are looked for (tests).
 # Exit codes: the drill's (0 passed or nothing to do, 1 broken, 2 error, 3 configuration, 4 passed
@@ -198,6 +200,40 @@ fi
 USE_INBOX=false
 [ -n "$SNAPSHOT_REMOTE_HOST" ] && [ "$SNAPSHOT_VALIDATOR_INBOX" = true ] && USE_INBOX=true
 
+# --- Recheck note: the newest snapshot is still the one the last pass or fail proved ---
+# One file per deployment ($VALIDATOR_DIR/checks/<service>.json), replaced on every such check and never a
+# report: read-drill-reports.sh passes it on, so Odoo keeps that proof current while the snapshot is unchanged.
+RECHECK_FILE="$VALIDATOR_DIR/checks/$SERVICE_NAME.json"
+write_recheck() {
+  local dir="$VALIDATOR_DIR/checks" tmp
+  [ -n "$PROVEN_SHA" ] && [ "$LAST_PF_AT" != "-" ] || return 0
+  if ! mkdir -p "$dir" 2>/dev/null || ! tmp=$(mktemp "$dir/.recheck.XXXXXX" 2>/dev/null); then
+    log_warn "Cannot write the recheck note in $dir."
+    return 0
+  fi
+  if ! python3 - "$tmp" "$SERVICE_NAME" "$PROVEN_SHA" "$LAST_PF" "$LAST_PF_AT" "$FALLBACK_DESC" <<'PY'
+import json, sys, time
+path, svc, sha, result, pf_at, source = sys.argv[1:7]
+fmt = "%Y-%m-%dT%H:%M:%SZ"
+with open(path, "w") as f:
+    json.dump({"schema": 1, "service": svc, "sha256": sha, "proven_result": result,
+               "proven_started_at": time.strftime(fmt, time.gmtime(int(pf_at))),
+               "checked_at": time.strftime(fmt, time.gmtime()), "source": source[:300]}, f)
+PY
+  then
+    rm -f "$tmp"
+    log_warn "Cannot write the recheck note in $dir."
+    return 0
+  fi
+  chmod 644 "$tmp"
+  # The cron runs the worker as root: the note belongs to the deployment owner, like the reports
+  if [ "$(id -u)" = 0 ] && [ -n "$DEPLOY_OWNER" ]; then
+    chown "$DEPLOY_OWNER": "$dir" "$tmp" 2>/dev/null
+  fi
+  mv -f "$tmp" "$RECHECK_FILE" || { rm -f "$tmp"; log_warn "Cannot write the recheck note $RECHECK_FILE."; return 0; }
+  log_info "Recheck noted in $RECHECK_FILE: the last $LAST_PF still covers the newest snapshot."
+}
+
 if [ "$STATUS" = true ]; then
   echo "Deployment:        $SERVICE_NAME"
   echo "Worker:            $([ "$VALIDATOR_WORKER" = true ] && echo on || echo off) ($WORKER_REASON)"
@@ -208,6 +244,11 @@ if [ "$STATUS" = true ]; then
   echo "Due:               $DUE$([ "$DUE" = no ] && echo " (at $(when "$DUE_AT"))")"
   echo "Drills (in order): $([ "$USE_INBOX" = true ] && echo "the validator inbox on $SNAPSHOT_REMOTE_HOST, then ")${FALLBACK_DESC:-nothing found}"
   [ -n "$PROVEN_SHA" ] && echo "Already proved:    sha256 $PROVEN_SHA (skipped)"
+  if [ -n "$PROVEN_SHA" ] && [ -f "$RECHECK_FILE" ]; then
+    rechecked=$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["checked_at"] if r.get("sha256") == sys.argv[2] else "")' \
+      "$RECHECK_FILE" "$PROVEN_SHA" 2>/dev/null)
+    [ -n "$rechecked" ] && echo "Last recheck:      $rechecked (newest snapshot unchanged)"
+  fi
   exit 0
 fi
 
@@ -219,6 +260,7 @@ fi
 
 # The drill never inherits the worker lock: only this process holds it, so it ends with this run
 rc=5
+unless_flag=()
 if [ "$USE_INBOX" = true ]; then
   log_info "A drill of $SERVICE_NAME is due: looking in the validator inbox on $SNAPSHOT_REMOTE_HOST."
   "$VALIDATOR" --inbox "$SERVICE_NAME" --publish </dev/null {LOCK_FD}<&-
@@ -234,6 +276,9 @@ if [ "$rc" = 5 ]; then
   log_info "A drill of $SERVICE_NAME is due: drilling $FALLBACK_DESC$([ ${#unless_flag[@]} -gt 0 ] && echo ", unless it is the one already proved")."
   "$VALIDATOR" "${FALLBACK[@]}" --publish "${unless_flag[@]}" </dev/null {LOCK_FD}<&-
   rc=$?
+fi
+if [ "$rc" = 5 ] && [ ${#unless_flag[@]} -gt 0 ]; then
+  write_recheck
 fi
 case "$rc" in
   0) log_success "Drill of $SERVICE_NAME passed." ;;
