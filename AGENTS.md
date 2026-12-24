@@ -15,7 +15,7 @@ context: Root Repository
 - No browser testing (use logs and build status).
 - Run `./scripts/generate_map.sh` after file/knowledge updates (syncs `REPO_MAP.md`).
 - Graphify is on demand only: run it when the user asks (graphify skill, `ON-DEMAND.md`). `graphify-out/` is local and never committed.
-- When adding a new script under `scripts/`, add `!scripts/<filename>` to `.gitignore` (because `scripts/*` is ignored by default) and register it in `scripts/installer/install_sudoers.sh` if it requires `sudo`.
+- When adding a new script under `scripts/`, add `!scripts/<filename>` to `.gitignore` (because `scripts/*` is ignored by default) and register it in `scripts/installer/install_sudoers.sh` if it requires `sudo`. Same for every whitelist-ignored folder; see [`.agents/rules/gitignore-whitelist-new-files.md`](.agents/rules/gitignore-whitelist-new-files.md).
 
 ## Example
 ```yaml

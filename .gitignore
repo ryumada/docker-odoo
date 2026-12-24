@@ -65,6 +65,7 @@ scripts/*
 !scripts/rename_project.sh
 !scripts/restore-snapshot.sh
 !scripts/save-config-file.sh
+!scripts/save-secret-file.sh
 !scripts/setup-validator-docker.sh
 !scripts/switch_env.sh
 !scripts/templates
