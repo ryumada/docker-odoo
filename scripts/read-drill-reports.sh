@@ -4,7 +4,8 @@ set -euo pipefail
 # Description: Prints this deployment's snapshot drill reports and drill settings as one JSON document, for
 #              Deployment Control (sudodevops_deployment_control), which runs it over SSH every hour. Read-only.
 #              Only the drill keys of the .env leave the server (VALIDATOR_*, SNAPSHOT_VALIDATOR_INBOX,
-#              SNAPSHOT_REMOTE_HOST, ENABLE_SNAPSHOT), what is in effect for the two that may be left empty
+#              SNAPSHOT_REMOTE_HOST, ENABLE_SNAPSHOT, and the GDRIVE_SERVICE_ACCOUNT_KEY file path, never its
+#              content), the list of keys read ("keys"), what is in effect for the two that may be left empty
 #              ("effective", from scripts/lib/drill_defaults.sh), and a summary of each report in
 #              ~/.odoo-validator/reports (or VALIDATOR_WORK_DIR/reports) of the deployment owner.
 #              The automation user may run it with sudo without a password (Deployment Control's setup.sh adds
@@ -29,7 +30,7 @@ IFS= read -r -d '' COLLECTOR <<'PY' || true
 import glob, json, os, re, subprocess, sys
 dep = sys.argv[1].rstrip('/') or '/'
 svc = os.path.basename(dep)
-KEYS = ('VALIDATOR_WORKER', 'VALIDATOR_MIN_INTERVAL_HOURS', 'VALIDATOR_BOOT_STRICT', 'SNAPSHOT_VALIDATOR_INBOX', 'SNAPSHOT_REMOTE_HOST', 'VALIDATOR_WORK_DIR', 'ENABLE_SNAPSHOT')
+KEYS = ('VALIDATOR_WORKER', 'VALIDATOR_MIN_INTERVAL_HOURS', 'VALIDATOR_BOOT_STRICT', 'SNAPSHOT_VALIDATOR_INBOX', 'SNAPSHOT_REMOTE_HOST', 'VALIDATOR_WORK_DIR', 'ENABLE_SNAPSHOT', 'GDRIVE_SERVICE_ACCOUNT_KEY')
 LIMIT = 50
 
 def clean(v):
@@ -173,6 +174,7 @@ print(json.dumps({
     'schema': 1,
     'service': svc,
     'env_readable': env_readable,
+    'keys': list(KEYS),
     'settings': settings,
     'reports_dir': rdir,
     'reports_dir_exists': os.path.isdir(rdir),
