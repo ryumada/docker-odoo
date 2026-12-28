@@ -255,13 +255,22 @@ function get_gdrive_access_token_from_sa() {
 
   jwt="${unsigned_jwt}.${sig_b64}"
 
-  local token_response
-  token_response=$(curl -s -X POST \
-    -d "grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer" \
-    --data-urlencode "assertion@"<(printf '%s' "$jwt") \
-    "$token_uri")
+  # stdout of this function is the token, so every log line here goes to stderr
+  local token_response="" access_token="" curl_rc=0 attempt
+  for attempt in 1 2 3; do
+    curl_rc=0
+    token_response=$(curl -sS --connect-timeout 10 --max-time 60 -X POST \
+      -d "grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer" \
+      --data-urlencode "assertion@"<(printf '%s' "$jwt") \
+      "$token_uri" 2>&1) || curl_rc=$?
+    access_token=$(echo "$token_response" | grep -o '"access_token": *"[^"]*"' | cut -d'"' -f4)
+    [ -n "$access_token" ] && break
 
-  echo "$token_response" | grep -o '"access_token": *"[^"]*"' | cut -d'"' -f4
+    log_warn "Google token request failed (attempt $attempt/3, curl exit $curl_rc): $token_response" >&2
+    [ "$attempt" -lt 3 ] && sleep $((attempt * 10))
+  done
+
+  echo "$access_token"
 }
 
 function is_gdrive_token_valid() {
@@ -394,21 +403,27 @@ function upload_to_gdrive() {
   fi
   metadata="$metadata}"
 
-  local init_response
-  init_response=$(curl -s -i -X POST \
-    -H @<(printf 'Authorization: Bearer %s\n' "$access_token") \
-    -H "X-Upload-Content-Type: $mime_type" \
-    -H "X-Upload-Content-Length: $file_size" \
-    -H "Content-Type: application/json; charset=UTF-8" \
-    -d "$metadata" \
-    "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true")
+  local init_response="" session_uri="" curl_rc=0 attempt
+  for attempt in 1 2 3; do
+    curl_rc=0
+    init_response=$(curl -sS -i --connect-timeout 10 --max-time 60 -X POST \
+      -H @<(printf 'Authorization: Bearer %s\n' "$access_token") \
+      -H "X-Upload-Content-Type: $mime_type" \
+      -H "X-Upload-Content-Length: $file_size" \
+      -H "Content-Type: application/json; charset=UTF-8" \
+      -d "$metadata" \
+      "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true" 2>&1) || curl_rc=$?
 
-  local session_uri
-  session_uri=$(echo "$init_response" | grep -i "^location:" | tr -d '\r' | awk '{print $2}')
+    session_uri=$(echo "$init_response" | grep -i "^location:" | tr -d '\r' | awk '{print $2}')
+    [ -n "$session_uri" ] && break
+
+    log_warn "Upload session request failed (attempt $attempt/3, curl exit $curl_rc): $init_response"
+    [ "$attempt" -lt 3 ] && sleep $((attempt * 10))
+  done
 
   if [ -z "$session_uri" ]; then
     log_error "Failed to initiate Google Drive upload session."
-    log_error "Google Drive API Response: $init_response"
+    log_error "Google Drive API Response (curl exit $curl_rc): $init_response"
     return 1
   fi
 
