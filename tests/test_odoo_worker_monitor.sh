@@ -186,6 +186,33 @@ PY
 OUT7=$("$SCRIPT" --json)
 check_eq "debug_mode" "debug_mode" "$(jget "$OUT7" "d['status']")"
 
+section "bus_bus messages by type"
+check_eq "no DB name: error, report still written" "database name unknown: DB_NAME is not set in .env" "$(jget "$OUT7" "d['bus']['error']")"
+OUT8=$(WORKER_MONITOR_DB=000-my_db "$SCRIPT" --json)
+check_eq "missing lib is an error" "True" "$(jget "$OUT8" "d['bus']['error'].endswith('odoo_sizes.sh not found')")"
+mkdir -p "$DEP/scripts/lib"
+cat > "$DEP/scripts/lib/odoo_sizes.sh" <<'LIB'
+odoo_sizes_psql() {
+  printf '%s\n' "$@" > "$(dirname "$1")/psql_args"
+  [ -z "${FAKE_PSQL_FAIL:-}" ] || { echo "could not change directory" >&2; echo 'ERROR:  relation "bus_bus" does not exist' >&2; return 1; }
+  echo '{"rows":[{"type":"big","count":2,"bytes":20480,"size":"20 kB"},{"type":"small","count":1,"bytes":10,"size":"10 bytes"}],"total":{"count":3,"bytes":20490,"size":"20 kB"},"largest_channel":{"count":1,"bytes":10240,"size":"10 kB"}}'
+}
+LIB
+OUT8=$(WORKER_MONITOR_DB=000-my_db "$SCRIPT" --json)
+check_eq "bus rows" "[('big', 2, '20 kB'), ('small', 1, '10 bytes')]" "$(jget "$OUT8" "[(b['type'], b['count'], b['size']) for b in d['bus']['rows']]")"
+check_eq "bus database from WORKER_MONITOR_DB" "000-my_db None" "$(jget "$OUT8" "str(d['bus']['database']) + ' ' + str(d['bus']['error'])")"
+check_eq "query is time limited and read-only" "2" "$(grep -cE "statement_timeout = '15s'|default_transaction_read_only = on" "$DEP/psql_args")"
+check_eq "bus total and largest channel" "3 20490 10240" "$(jget "$OUT8" "f\"{d['bus']['total']['count']} {d['bus']['total']['bytes']} {d['bus']['largest_channel']['bytes']}\"")"
+check_eq "table shows bus rows, total, largest channel" "3" "$(WORKER_MONITOR_DB=000-my_db "$SCRIPT" | grep -cE '(big +2 +20 kB)|(total +3 +20 kB)|(one user\) +1 +10 kB)')"
+OUT8=$(FAKE_PSQL_FAIL=1 WORKER_MONITOR_DB=000-my_db "$SCRIPT" --json)
+check_eq "SQL error reported" 'ERROR:  relation "bus_bus" does not exist' "$(jget "$OUT8" "d['bus']['error']")"
+rm -f "$DEP/psql_args"
+OUT8=$(WORKER_MONITOR_DB='host=evil dbname=x' "$SCRIPT" --json)
+check_eq "connection string refused" "invalid database name" "$(jget "$OUT8" "d['bus']['error']")"
+check_eq "connection string never reaches psql" "no" "$([ -e "$DEP/psql_args" ] && echo yes || echo no)"
+echo 'DB_NAME=from_env' >> "$DEP/.env"
+check_eq "DB_NAME from .env as fallback" "from_env" "$(jget "$("$SCRIPT" --json)" "d['bus']['database']")"
+
 section "argument and environment errors"
 "$SCRIPT" --since not-a-date >/dev/null 2>&1; check_eq "bad --since exits 2" "2" "$?"
 "$SCRIPT" --json --watch 5 >/dev/null 2>&1; check_eq "--json with --watch exits 2" "2" "$?"

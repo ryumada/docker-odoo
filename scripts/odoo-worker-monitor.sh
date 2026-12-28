@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # Category: Monitoring
-# Description: Odoo worker memory monitor: per-process VMS/RSS against limit_memory_soft/hard, requests per worker against limit_request, and limit/timeout events from the Odoo log.
+# Description: Odoo worker memory monitor: per-process VMS/RSS against limit_memory_soft/hard, requests per worker against limit_request, limit/timeout events from the Odoo log, and what fills bus_bus.
 # Usage: sudo ./scripts/odoo-worker-monitor.sh [--json] [--since ISO8601] [--watch SECONDS]
-# Dependencies: python3, docker
+# Dependencies: python3, docker, scripts/lib/odoo_sizes.sh (PostgreSQL access for the bus_bus query)
 #
 # Read-only and stateless. Processes are read from the host's /proc (the container's PID 1 comes from
 # `docker inspect`), so nothing runs inside the container. Requests and events come from the active
 # Odoo log file, read from its end back to the start of the oldest worker (or --since, if older).
 # Odoo forces TZ=UTC at startup, so log timestamps are UTC.
+#
+# "bus" lists the stored bus.bus messages by type. Gevent loads the messages a browser missed when it
+# reconnects, so a large bus_bus can push gevent over its memory limit. The database is WORKER_MONITOR_DB
+# (set by Deployment Control), else DB_NAME in .env. A failed query only sets bus.error; --watch skips it.
 #
 # Output: a table (default), or JSON with --json (schema 1) for SudoDevOps Deployment Control.
 # Exit codes: 0 = report written (check "status": ok | container_down | threaded_mode | debug_mode |
@@ -39,6 +43,31 @@ SCHEMA_VERSION = 1
 PROC = os.environ.get('WORKER_MONITOR_PROC_ROOT') or '/proc'
 MAX_SCAN_BYTES = int(float(os.environ.get('WORKER_MONITOR_MAX_SCAN_MB') or 512) * 1024 * 1024)
 SAMPLES_PER_EVENT = 5
+
+# octet_length() reads the size from the row header and left() only the start of the message: the same
+# result as length(message) and message::json->>'type' (Odoo writes ASCII JSON, "type" first), without
+# unpacking every message, which takes too long on a bus_bus of several GB.
+BUS_SQL = """
+WITH grouped AS (
+  SELECT channel, type, count(*) AS count, coalesce(sum(bytes), 0)::bigint AS bytes
+  FROM (SELECT channel, coalesce(substring(left(message, 200) from '"type": ?"([^"]*)"'), '(unknown)') AS type,
+               octet_length(message) AS bytes FROM bus_bus) m
+  GROUP BY channel, type
+), types AS (
+  SELECT type, sum(count)::bigint AS count, sum(bytes)::bigint AS bytes,
+         pg_size_pretty(sum(bytes)::bigint) AS size FROM grouped GROUP BY type
+), channels AS (
+  SELECT sum(count)::bigint AS count, sum(bytes)::bigint AS bytes,
+         pg_size_pretty(sum(bytes)::bigint) AS size FROM grouped GROUP BY channel
+)
+SELECT json_build_object(
+  'rows', (SELECT coalesce(json_agg(t ORDER BY t.bytes DESC, t.type), '[]') FROM types t),
+  'total', (SELECT json_build_object('count', coalesce(sum(count), 0)::bigint, 'bytes', coalesce(sum(bytes), 0)::bigint,
+                                     'size', pg_size_pretty(coalesce(sum(bytes), 0)::bigint)) FROM types),
+  'largest_channel', (SELECT row_to_json(c) FROM channels c ORDER BY c.bytes DESC LIMIT 1))
+"""
+# Not a connection string: psql -d also accepts "host=..." and "postgresql://..."
+DB_NAME_RE = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*')
 
 LOG_LINE_RE = re.compile(
     r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d{3}\s+(\d+)\s+(DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+(\S+)\s+([^:]+):\s*(.*)$'
@@ -403,7 +432,45 @@ def parse_since(s, now):
     return dt.timestamp()
 
 
-def build_report(dep_dir, since_arg):
+def read_bus(dep_dir, env):
+    """Stored bus.bus messages: by type (largest first), their total, and the largest channel, which is
+    roughly the most one user's browser has to catch up on. Never raises: a failure is returned in 'error'."""
+    db = (os.environ.get('WORKER_MONITOR_DB') or env.get('DB_NAME') or '').strip()
+    bus = {'database': db or None, 'rows': [], 'total': None, 'largest_channel': None, 'error': None}
+    if not db:
+        bus['error'] = 'database name unknown: DB_NAME is not set in .env'
+        return bus
+    if not DB_NAME_RE.fullmatch(db):
+        bus['error'] = 'invalid database name'
+        return bus
+    lib = os.path.join(dep_dir, 'scripts', 'lib', 'odoo_sizes.sh')
+    if not os.path.isfile(lib):
+        bus['error'] = f'{lib} not found'
+        return bus
+    # `timeout` stops the whole process group; subprocess's own timeout would leave psql holding the pipe.
+    cmd = ['timeout', '-k', '5', '30', 'bash', '-c', 'source "$1" && shift && odoo_sizes_psql "$@"', 'bus', lib,
+           os.path.join(dep_dir, '.env'), '-X', '-q', '-tA', '-v', 'ON_ERROR_STOP=1', '-d', db,
+           '-c', "SET statement_timeout = '15s'", '-c', 'SET default_transaction_read_only = on', '-c', BUS_SQL]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd='/')
+    except OSError as exc:
+        bus['error'] = f'psql failed: {exc}'
+        return bus
+    if res.returncode == 124:
+        bus['error'] = 'query timed out'
+    elif res.returncode != 0:
+        lines = [ln for ln in res.stderr.splitlines() if ln.strip()]
+        found = [ln for ln in lines if 'ERROR' in ln or 'FATAL' in ln] or lines[-1:]
+        bus['error'] = found[0].strip()[:300] if found else f'psql exited {res.returncode}'
+    else:
+        try:
+            bus.update(json.loads(res.stdout))
+        except ValueError:
+            bus['error'] = 'unexpected psql output'
+    return bus
+
+
+def build_report(dep_dir, since_arg, with_bus=True):
     now = float(os.environ.get('WORKER_MONITOR_NOW') or time.time())
     env = load_env(dep_dir)
     since = parse_since(since_arg, now)
@@ -418,6 +485,7 @@ def build_report(dep_dir, since_arg):
         'malloc_arena_max': None, 'config_drift': {}, 'summary': {}, 'processes': [],
         'events': {k: {'count': 0, 'samples': []} for k in EVENT_KEYS}, 'events_partial': False,
         'log': {'path': None, 'readable': False, 'bytes_scanned': 0, 'earliest_ts': None, 'budget_hit': False},
+        'bus': read_bus(dep_dir, env) if with_bus else None,
         'warnings': warnings,
     }
 
@@ -644,6 +712,18 @@ def render_table(r, color):
     for k in EVENT_KEYS:
         for smp in ev[k]['samples'][:3]:
             out.append(f"  {k:<18}{smp['ts']}  pid {smp['pid']}  {smp['message'][:120]}")
+    if r['bus']:
+        out.append('')
+        out.append(c('1', f"Bus messages stored in bus_bus ({r['bus']['database'] or '-'})"))
+        if r['bus']['error']:
+            out.append(c('0;33', f"  ! {r['bus']['error']}"))
+        for b in r['bus']['rows']:
+            out.append(f"  {b['type']:<40}{b['count']:>10}{b['size']:>12}")
+        if r['bus']['total']:
+            out.append(c('1', f"  {'total':<40}{r['bus']['total']['count']:>10}{r['bus']['total']['size']:>12}"))
+        if r['bus']['largest_channel']:
+            out.append(f"  {'largest single channel (one user)':<40}{r['bus']['largest_channel']['count']:>10}"
+                       f"{r['bus']['largest_channel']['size']:>12}")
     if r['config_drift']:
         out.append('')
         out.append(c('0;33', 'Config drift (restart pending):'))
@@ -683,7 +763,7 @@ def main():
         return
     try:
         while True:
-            text = render_table(build_report(dep_dir, args.since), color)
+            text = render_table(build_report(dep_dir, args.since, with_bus=False), color)
             sys.stdout.write('\033[H\033[2J' + text + f'\n\n(refresh every {args.watch:g}s, Ctrl+C to quit)\n')
             sys.stdout.flush()
             time.sleep(args.watch)
