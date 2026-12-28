@@ -211,6 +211,23 @@ function moveSnapshotFileToTempDir() {
   log_success "The snapshot File Created Successfully named $tar_file_name. File Backed up at $dest_dir/$tar_file_name"
 }
 
+# Named snap_* so it is sent to the Secondary VPS with the other snap_ functions
+function snap_upload_error() {
+  # Args: stage curl_exit response. Keeps a one-line reason in $SNAP_UPLOAD_RESULT.err for status.json.
+  [ -n "${SNAP_UPLOAD_RESULT:-}" ] || return 0
+  local stage="$1" curl_exit="$2" response="$3" http="" detail=""
+  if [ "$curl_exit" -ne 0 ]; then
+    detail=$(printf '%s\n' "$response" | grep -m1 '^curl:' | sed -E 's/^curl: (\([0-9]+\) )?//')
+    detail="curl exit $curl_exit${detail:+: $detail}"
+  else
+    http=$(printf '%s\n' "$response" | grep '^HTTP/' | tail -n1 | awk '{print $2}')
+    detail=$(printf '%s\n' "$response" | grep -m1 -oE '"(message|error_description)": *"[^"]*"' | cut -d'"' -f4)
+    detail="${http:+HTTP $http: }${detail:-no detail in the response}"
+  fi
+  printf '%s: %s' "$stage" "$detail" | tr -d '\r' | tr '\n\t' '  ' | cut -c1-300 > "$SNAP_UPLOAD_RESULT.err" || true
+  return 0
+}
+
 function get_gdrive_access_token_from_sa() {
   local sa_input="$1"
   local sa_json_content=""
@@ -269,6 +286,7 @@ function get_gdrive_access_token_from_sa() {
     log_warn "Google token request failed (attempt $attempt/3, curl exit $curl_rc): $token_response" >&2
     [ "$attempt" -lt 3 ] && sleep $((attempt * 10))
   done
+  [ -n "$access_token" ] || snap_upload_error "token request" "$curl_rc" "$token_response"
 
   echo "$access_token"
 }
@@ -373,6 +391,9 @@ function upload_to_gdrive() {
 
   if [ -z "$access_token" ]; then
     log_error "Google Drive access token could not be obtained (check your access token or Service Account key file)."
+    if [ -n "${SNAP_UPLOAD_RESULT:-}" ] && [ ! -s "$SNAP_UPLOAD_RESULT.err" ]; then
+      echo "no access token (check the token or Service Account key)" > "$SNAP_UPLOAD_RESULT.err"
+    fi
     return 1
   fi
 
@@ -424,6 +445,7 @@ function upload_to_gdrive() {
   if [ -z "$session_uri" ]; then
     log_error "Failed to initiate Google Drive upload session."
     log_error "Google Drive API Response (curl exit $curl_rc): $init_response"
+    snap_upload_error "upload session request" "$curl_rc" "$init_response"
     return 1
   fi
 
@@ -435,6 +457,8 @@ function upload_to_gdrive() {
   local retry_count=0
   local upload_completed=false
   local uploaded_id=""
+  local curl_err_file=/dev/null
+  [ -n "${SNAP_UPLOAD_RESULT:-}" ] && curl_err_file="$SNAP_UPLOAD_RESULT.curl"
 
   while [ "$start_byte" -lt "$file_size" ]; do
     local end_byte=$((start_byte + chunk_size - 1))
@@ -448,12 +472,13 @@ function upload_to_gdrive() {
     log_info "Uploading bytes ${start_byte}-${end_byte}/${file_size} (${pct}%) to Google Drive..."
 
     local http_response http_status response_body
+    curl_rc=0
     http_response=$( (dd if="$file_path" bs="$chunk_size" skip="$chunk_index" count=1 status=none | \
-      curl -s -w "\n%{http_code}" -X PUT \
+      curl -sS -w "\n%{http_code}" -X PUT \
         -H "Content-Length: $current_chunk_len" \
         -H "Content-Range: bytes ${start_byte}-${end_byte}/${file_size}" \
         --data-binary @- \
-        "$session_uri") 2>/dev/null || true )
+        "$session_uri") 2>"$curl_err_file" ) || curl_rc=$?
 
     http_status=$(echo "$http_response" | tail -n1)
     response_body=$(echo "$http_response" | sed '$d')
@@ -472,10 +497,13 @@ except Exception: print("")' <<< "$response_body")
       upload_completed=true
       break
     else
-      log_warn "Chunk upload failed with HTTP status: $http_status. Response: $response_body"
+      log_warn "Chunk upload failed with HTTP status: $http_status (curl exit $curl_rc). Response: $response_body $(cat "$curl_err_file")"
       retry_count=$((retry_count + 1))
       if [ "$retry_count" -gt "$max_retries" ]; then
         log_error "Max retries ($max_retries) reached for Google Drive chunk upload."
+        snap_upload_error "chunk upload at byte $start_byte" "$curl_rc" "HTTP/ $http_status
+$response_body
+$(cat "$curl_err_file")"
         return 1
       fi
 
@@ -524,6 +552,7 @@ except Exception: print("")')
       gds_publish_sidecar "$access_token" "$folder_id" "$uploaded_id" "$file_name" "$file_path.sha256" || publish_rc=$?
       if [ "$publish_rc" -eq 1 ]; then
         log_error "Removing the broken copy $file_name from Google Drive so it is never restored by mistake."
+        [ -n "${SNAP_UPLOAD_RESULT:-}" ] && echo "checksum verification failed" > "$SNAP_UPLOAD_RESULT.err"
         gds_delete_file "$access_token" "$uploaded_id" "$folder_id" >/dev/null || log_warn "Could not remove the broken copy $file_name from Google Drive. Delete it by hand."
         return 1
       fi
@@ -1165,7 +1194,7 @@ COLOR_WARN='$COLOR_WARN'
 COLOR_ERROR='$COLOR_ERROR'
 SERVICE_NAME='$SERVICE_NAME'
 SNAP_UPLOAD_RESULT='$remote_staging/.drive-upload'
-rm -f "\$SNAP_UPLOAD_RESULT"
+rm -f "\$SNAP_UPLOAD_RESULT" "\$SNAP_UPLOAD_RESULT.err" "\$SNAP_UPLOAD_RESULT.curl"
 $upload_funcs
 upload_to_gdrive '$remote_staging/snapshot-$SERVICE_NAME.tar.zst' '$GDRIVE_ACCESS_TOKEN' '$remote_sa_content' '$GDRIVE_FOLDER_ID' '$GDRIVE_CHUNK_SIZE' '$GDRIVE_MAX_BACKUPS' '$SERVICE_NAME'
 REMOTE_EOF
@@ -1184,11 +1213,12 @@ REMOTE_EOF
         "last_gdrive_file_name=$gdrive_name" "last_gdrive_file_id=$gdrive_id" "last_gdrive_error=" || true
     else
       log_error "Failed to upload snapshot to Google Drive from Secondary VPS."
-      local gdrive_ts
+      local gdrive_ts gdrive_err
+      gdrive_err=$(remote_exec "cat '$remote_staging/.drive-upload.err' 2>/dev/null" || true)
       gdrive_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       SNAP_STATUS_OWNER="$REPOSITORY_OWNER" snap_update_status "$OWNER_HOME/.odoo-snapshots/$SERVICE_NAME/status.json" "$SERVICE_NAME" \
         "last_gdrive_attempt_at=$gdrive_ts" "last_gdrive_status=failed" \
-        "last_gdrive_error=Google Drive upload failed on Secondary VPS" || true
+        "last_gdrive_error=Google Drive upload failed on Secondary VPS${gdrive_err:+: $gdrive_err}" || true
     fi
   fi
 
@@ -1668,7 +1698,7 @@ EOF
     remote_upload_attempted=true
     log_info "Uploading snapshot file to Google Drive..."
     SNAP_UPLOAD_RESULT="$ODOO_TMP_DIR/.drive-upload"
-    rm -f "$SNAP_UPLOAD_RESULT"
+    rm -f "$SNAP_UPLOAD_RESULT" "$SNAP_UPLOAD_RESULT.err" "$SNAP_UPLOAD_RESULT.curl"
     if upload_to_gdrive "$TAR_FILE_PATH" "$GDRIVE_ACCESS_TOKEN" "$GDRIVE_SERVICE_ACCOUNT_KEY" "$GDRIVE_FOLDER_ID" "$GDRIVE_CHUNK_SIZE" "$GDRIVE_MAX_BACKUPS"; then
       remote_upload_success=true
       log_success "The snapshot File Uploaded Successfully to Google Drive: $TAR_FILE_NAME"
@@ -1684,12 +1714,13 @@ EOF
         "last_gdrive_file_name=$gdrive_name" "last_gdrive_file_id=$gdrive_id" "last_gdrive_error=" || true
     else
       log_error "Failed to upload snapshot file to Google Drive."
-      rm -f "$SNAP_UPLOAD_RESULT"
-      local gdrive_ts
+      local gdrive_ts gdrive_err
+      gdrive_err=$(cat "$SNAP_UPLOAD_RESULT.err" 2>/dev/null || true)
+      rm -f "$SNAP_UPLOAD_RESULT" "$SNAP_UPLOAD_RESULT.err" "$SNAP_UPLOAD_RESULT.curl"
       gdrive_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       SNAP_STATUS_OWNER="$REPOSITORY_OWNER" snap_update_status "$OWNER_HOME/.odoo-snapshots/$SERVICE_NAME/status.json" "$SERVICE_NAME" \
         "last_gdrive_attempt_at=$gdrive_ts" "last_gdrive_status=failed" \
-        "last_gdrive_error=Google Drive upload failed" || true
+        "last_gdrive_error=Google Drive upload failed${gdrive_err:+: $gdrive_err}" || true
     fi
   fi
 
