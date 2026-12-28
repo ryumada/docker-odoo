@@ -42,7 +42,8 @@ def clean(v):
         v = v[:-1]
     return v
 
-settings, env_readable = {}, True
+# gdrive_set: snapshots are uploaded to Google Drive (a key or a token is set). Only yes or no leaves the server.
+settings, env_readable, gdrive_set = {}, True, False
 try:
     with open(os.path.join(dep, '.env'), errors='replace') as f:
         for line in f:
@@ -50,8 +51,10 @@ try:
             k = line.split('=', 1)[0]
             if k in KEYS and '=' in line:
                 settings[k] = clean(line.split('=', 1)[1])
+            if k in ('GDRIVE_SERVICE_ACCOUNT_KEY', 'GDRIVE_ACCESS_TOKEN') and '=' in line and clean(line.split('=', 1)[1]):
+                gdrive_set = True
 except (IOError, OSError):
-    env_readable = False
+    env_readable, gdrive_set = False, None
 
 wd = settings.get('VALIDATOR_WORK_DIR') or os.path.join(os.path.expanduser('~'), '.odoo-validator')
 rdir = os.path.join(wd, 'reports')
@@ -182,6 +185,7 @@ print(json.dumps({
     'worker_script': os.path.exists(os.path.join(dep, 'scripts', 'validate-snapshot-worker.sh')),
     'effective': effective(),
     'snapshot_status': read_snapshot_status(),
+    'gdrive_set': gdrive_set,
     'recheck': read_recheck(),
     'runs': runs[-LIMIT:],
 }))

@@ -121,6 +121,18 @@ HOME="$HOME_DIR" "$DEP/scripts/read-drill-reports.sh" > "$T/out" 2>/dev/null
 check_eq "reads snapshot_status from ~/.odoo-snapshots/<svc>/status.json" "2026-12-16T04:00:00Z success 2026-12-16T04:05:00Z 1AbCd" \
   "$(get "d['snapshot_status']['last_run_at'], d['snapshot_status']['last_run_status'], d['snapshot_status']['last_gdrive_upload_at'], d['snapshot_status']['last_gdrive_file_id']" | tr -d "(),'")"
 
+section "gdrive_set: whether Google Drive is set, never the token"
+check_eq "no key, no token: False" "False" "$(get "d['gdrive_set']")"
+echo 'GDRIVE_ACCESS_TOKEN=ya29.top-secret' >> "$DEP/.env"
+HOME="$HOME_DIR" "$DEP/scripts/read-drill-reports.sh" > "$T/out" 2>/dev/null
+check_eq "token set: True" "True" "$(get "d['gdrive_set']")"
+if grep -q 'top-secret' "$T/out"; then fail "the token stays on the server"; else pass "the token stays on the server"; fi
+sed -i '/^GDRIVE_ACCESS_TOKEN=/d' "$DEP/.env"
+echo 'GDRIVE_SERVICE_ACCOUNT_KEY=.secrets/gdrive_sa.json' >> "$DEP/.env"
+HOME="$HOME_DIR" "$DEP/scripts/read-drill-reports.sh" > "$T/out" 2>/dev/null
+check_eq "key set: True" "True" "$(get "d['gdrive_set']")"
+sed -i '/^GDRIVE_SERVICE_ACCOUNT_KEY=/d' "$DEP/.env"
+
 section "recheck note of the drill worker (~/.odoo-validator/checks/<svc>.json)"
 HOME="$HOME_DIR" "$DEP/scripts/read-drill-reports.sh" > "$T/out" 2>/dev/null
 check_eq "no note yet: recheck is null" "None" "$(get "d['recheck']")"
