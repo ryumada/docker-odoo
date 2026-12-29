@@ -133,6 +133,17 @@ HOME="$HOME_DIR" "$DEP/scripts/read-drill-reports.sh" > "$T/out" 2>/dev/null
 check_eq "key set: True" "True" "$(get "d['gdrive_set']")"
 sed -i '/^GDRIVE_SERVICE_ACCOUNT_KEY=/d' "$DEP/.env"
 
+section "registry: build mode, image and username, and only yes or no for the two keys"
+check_eq "nothing set: empty and False" "('', '', '', False, False)" \
+  "$(get "tuple(d['registry'][k] for k in ('build_mode', 'image_name', 'username', 'push_key_set', 'pull_key_set'))")"
+printf '%s\n' 'DOCKER_BUILD_MODE=3' 'ODOO_IMAGE_NAME=ghcr.io/acme/odoo' 'DOCKER_PUSHPULL_USERNAME=acme-bot' \
+  'DOCKER_PUSH_KEY=' 'DOCKER_PULL_KEY=ghp_top-secret' >> "$DEP/.env"
+HOME="$HOME_DIR" "$DEP/scripts/read-drill-reports.sh" > "$T/out" 2>/dev/null
+check_eq "production with a pull key" "('3', 'ghcr.io/acme/odoo', 'acme-bot', False, True)" \
+  "$(get "tuple(d['registry'][k] for k in ('build_mode', 'image_name', 'username', 'push_key_set', 'pull_key_set'))")"
+if grep -q 'top-secret' "$T/out"; then fail "the pull key stays on the server"; else pass "the pull key stays on the server"; fi
+sed -i '/^DOCKER_/d; /^ODOO_IMAGE_NAME=/d' "$DEP/.env"
+
 section "recheck note of the drill worker (~/.odoo-validator/checks/<svc>.json)"
 HOME="$HOME_DIR" "$DEP/scripts/read-drill-reports.sh" > "$T/out" 2>/dev/null
 check_eq "no note yet: recheck is null" "None" "$(get "d['recheck']")"

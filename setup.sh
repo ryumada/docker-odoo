@@ -1224,6 +1224,8 @@ function checkRegistryConnection() {
         if [ -z "$DOCKER_PUSHPULL_USERNAME" ] && ! grep -q "index.docker.io" ~/.docker/config.json 2>/dev/null; then
              log_warn "It seems you are not logged into Docker Hub. Please ensure you are logged in ('docker login') if the repository is private." >&2
         fi
+        # A Docker Hub name (user/project) starts with the user, not with a registry address
+        registry=""
     elif [[ "$registry" == *"ghcr.io"* ]]; then
          if [ -z "$DOCKER_PUSHPULL_USERNAME" ] && ! grep -q "ghcr.io" ~/.docker/config.json 2>/dev/null; then
              log_warn "It seems you are not logged into GitHub Container Registry. Please ensure you are logged in." >&2
@@ -1282,10 +1284,10 @@ function runAsOwnerWithDockerConfig() {
     sudo -u "$REPOSITORY_OWNER" env "${env_args[@]}" "$@"
 }
 
-# Usage: dockerLoginIsolated <registry> <username> <password>
+# Usage: dockerLoginIsolated <registry, empty for Docker Hub> <username> <password>
 function dockerLoginIsolated() {
     createIsolatedDockerConfig
-    printf '%s' "$3" | runAsOwnerWithDockerConfig docker login "$1" -u "$2" --password-stdin
+    printf '%s' "$3" | runAsOwnerWithDockerConfig docker login ${1:+"$1"} -u "$2" --password-stdin
 }
 
 # Host-wide limit on parallel registry pulls. Batch "Setup Me!" runs many

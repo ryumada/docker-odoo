@@ -5,7 +5,9 @@ set -euo pipefail
 #              Deployment Control (sudodevops_deployment_control), which runs it over SSH every hour. Read-only.
 #              Only the drill keys of the .env leave the server (VALIDATOR_*, SNAPSHOT_VALIDATOR_INBOX,
 #              SNAPSHOT_REMOTE_HOST, ENABLE_SNAPSHOT, and the GDRIVE_SERVICE_ACCOUNT_KEY file path, never its
-#              content), the list of keys read ("keys"), what is in effect for the two that may be left empty
+#              content), the container registry settings ("registry": DOCKER_BUILD_MODE, ODOO_IMAGE_NAME,
+#              DOCKER_PUSHPULL_USERNAME, and only yes or no for DOCKER_PUSH_KEY and DOCKER_PULL_KEY), the list of
+#              keys read ("keys"), what is in effect for the two that may be left empty
 #              ("effective", from scripts/lib/drill_defaults.sh), and a summary of each report in
 #              ~/.odoo-validator/reports (or VALIDATOR_WORK_DIR/reports) of the deployment owner.
 #              The automation user may run it with sudo without a password (Deployment Control's setup.sh adds
@@ -42,6 +44,10 @@ def clean(v):
         v = v[:-1]
     return v
 
+# registry: the container registry settings as setup.sh reads them (the text up to the next '=', blanks trimmed,
+# quotes and comments kept). Only yes or no leaves the server for the push key and the pull key.
+REGISTRY_KEYS = ('DOCKER_BUILD_MODE', 'ODOO_IMAGE_NAME', 'DOCKER_PUSHPULL_USERNAME', 'DOCKER_PUSH_KEY', 'DOCKER_PULL_KEY')
+reg = {k: [] for k in REGISTRY_KEYS}
 # gdrive_set: snapshots are uploaded to Google Drive (a key or a token is set). Only yes or no leaves the server.
 settings, env_readable, gdrive_set = {}, True, False
 try:
@@ -53,8 +59,17 @@ try:
                 settings[k] = clean(line.split('=', 1)[1])
             if k in ('GDRIVE_SERVICE_ACCOUNT_KEY', 'GDRIVE_ACCESS_TOKEN') and '=' in line and clean(line.split('=', 1)[1]):
                 gdrive_set = True
+            if k in REGISTRY_KEYS and '=' in line:
+                reg[k].append(line.split('=')[1].strip())
 except (IOError, OSError):
     env_readable, gdrive_set = False, None
+registry = {
+    'build_mode': ' '.join(reg['DOCKER_BUILD_MODE']),
+    'image_name': ' '.join(reg['ODOO_IMAGE_NAME']),
+    'username': ' '.join(reg['DOCKER_PUSHPULL_USERNAME']),
+    'push_key_set': any(reg['DOCKER_PUSH_KEY']),
+    'pull_key_set': any(reg['DOCKER_PULL_KEY']),
+} if env_readable else None
 
 wd = settings.get('VALIDATOR_WORK_DIR') or os.path.join(os.path.expanduser('~'), '.odoo-validator')
 rdir = os.path.join(wd, 'reports')
@@ -186,6 +201,7 @@ print(json.dumps({
     'effective': effective(),
     'snapshot_status': read_snapshot_status(),
     'gdrive_set': gdrive_set,
+    'registry': registry,
     'recheck': read_recheck(),
     'runs': runs[-LIMIT:],
 }))
