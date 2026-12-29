@@ -6,7 +6,8 @@ set -euo pipefail
 #              Only the drill keys of the .env leave the server (VALIDATOR_*, SNAPSHOT_VALIDATOR_INBOX,
 #              SNAPSHOT_REMOTE_HOST, ENABLE_SNAPSHOT, and the GDRIVE_SERVICE_ACCOUNT_KEY file path, never its
 #              content), the container registry settings ("registry": DOCKER_BUILD_MODE, ODOO_IMAGE_NAME,
-#              DOCKER_PUSHPULL_USERNAME, and only yes or no for DOCKER_PUSH_KEY and DOCKER_PULL_KEY), the list of
+#              DOCKER_PUSHPULL_USERNAME, and only yes or no for DOCKER_PUSH_KEY and DOCKER_PULL_KEY), the name, size and
+#              time of each file in CUSTOM_SECRETS_FILES ("custom_files", never the content), the list of
 #              keys read ("keys"), what is in effect for the two that may be left empty
 #              ("effective", from scripts/lib/drill_defaults.sh), and a summary of each report in
 #              ~/.odoo-validator/reports (or VALIDATOR_WORK_DIR/reports) of the deployment owner.
@@ -29,7 +30,7 @@ OWNER=$(stat -c '%U' "$DEPLOYMENT_DIR")
 ME=$(id -un)
 
 IFS= read -r -d '' COLLECTOR <<'PY' || true
-import glob, json, os, re, subprocess, sys
+import glob, json, os, re, shlex, stat, subprocess, sys
 dep = sys.argv[1].rstrip('/') or '/'
 svc = os.path.basename(dep)
 KEYS = ('VALIDATOR_WORKER', 'VALIDATOR_MIN_INTERVAL_HOURS', 'VALIDATOR_BOOT_STRICT', 'SNAPSHOT_VALIDATOR_INBOX', 'SNAPSHOT_REMOTE_HOST', 'VALIDATOR_WORK_DIR', 'ENABLE_SNAPSHOT', 'GDRIVE_SERVICE_ACCOUNT_KEY')
@@ -48,6 +49,10 @@ def clean(v):
 # quotes and comments kept). Only yes or no leaves the server for the push key and the pull key.
 REGISTRY_KEYS = ('DOCKER_BUILD_MODE', 'ODOO_IMAGE_NAME', 'DOCKER_PUSHPULL_USERNAME', 'DOCKER_PUSH_KEY', 'DOCKER_PULL_KEY')
 reg = {k: [] for k in REGISTRY_KEYS}
+# custom_files: the files in CUSTOM_SECRETS_FILES as setup.sh reads them (the first line, split at each comma). Only name, size
+# and time leave the server, never the content.
+SECRET_NAME = r'[A-Za-z0-9][A-Za-z0-9._-]*'
+secret_list = None
 # gdrive_set: snapshots are uploaded to Google Drive (a key or a token is set). Only yes or no leaves the server.
 settings, env_readable, gdrive_set = {}, True, False
 try:
@@ -61,6 +66,8 @@ try:
                 gdrive_set = True
             if k in REGISTRY_KEYS and '=' in line:
                 reg[k].append(line.split('=')[1].strip())
+            if k == 'CUSTOM_SECRETS_FILES' and '=' in line and secret_list is None:
+                secret_list = line.split('=')[1].strip()
 except (IOError, OSError):
     env_readable, gdrive_set = False, None
 registry = {
@@ -70,6 +77,27 @@ registry = {
     'push_key_set': any(reg['DOCKER_PUSH_KEY']),
     'pull_key_set': any(reg['DOCKER_PULL_KEY']),
 } if env_readable else None
+
+def custom_secrets(raw):
+    out = {}
+    for part in raw.split(','):
+        try:
+            name = ' '.join(shlex.split(part))
+        except ValueError:
+            name = part.strip()
+        if not name or name in out:
+            continue
+        out[name] = item = {'name': name[:255], 'exists': None, 'size': None, 'mtime': None}
+        if not re.fullmatch(SECRET_NAME, name) or '..' in name:
+            continue
+        try:
+            st = os.stat(os.path.join(dep, '.secrets', name))
+            item.update(exists=stat.S_ISREG(st.st_mode), size=st.st_size, mtime=int(st.st_mtime))
+        except FileNotFoundError:
+            item['exists'] = False
+        except OSError:
+            pass
+    return list(out.values())[:LIMIT]
 
 wd = settings.get('VALIDATOR_WORK_DIR') or os.path.join(os.path.expanduser('~'), '.odoo-validator')
 rdir = os.path.join(wd, 'reports')
@@ -202,6 +230,7 @@ print(json.dumps({
     'snapshot_status': read_snapshot_status(),
     'gdrive_set': gdrive_set,
     'registry': registry,
+    'custom_files': custom_secrets(secret_list or '') if env_readable else None,
     'recheck': read_recheck(),
     'runs': runs[-LIMIT:],
 }))

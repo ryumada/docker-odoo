@@ -144,6 +144,19 @@ check_eq "production with a pull key" "('3', 'ghcr.io/acme/odoo', 'acme-bot', Fa
 if grep -q 'top-secret' "$T/out"; then fail "the pull key stays on the server"; else pass "the pull key stays on the server"; fi
 sed -i '/^DOCKER_/d; /^ODOO_IMAGE_NAME=/d' "$DEP/.env"
 
+section "custom_files: name, size and time of the custom secret files, never the content"
+secrets() { HOME="$HOME_DIR" "$DEP/scripts/read-drill-reports.sh" > "$T/out" 2>/dev/null; get "[(x['name'], x['exists'], x['size']) for x in d['custom_files']]"; }
+check_eq "nothing set: empty list" "[]" "$(secrets)"
+mkdir -p "$DEP/.secrets/folder"; printf 'top-secret' > "$DEP/.secrets/cert.p12"; chmod 000 "$DEP/.secrets/cert.p12"
+echo 'CUSTOM_SECRETS_FILES= cert.p12, "gone.json" ,,folder,cert.p12,../.env,a.json # note' >> "$DEP/.env"
+echo 'CUSTOM_SECRETS_FILES=second_line_is_not_read' >> "$DEP/.env"
+check_eq "found, missing, a folder, and names setup.sh cannot use" \
+  "[('cert.p12', True, 10), ('gone.json', False, None), ('folder', False, 4096), ('../.env', None, None), ('a.json # note', None, None)]" \
+  "$(secrets | sed "s/('folder', False, [0-9]*)/('folder', False, 4096)/")"
+check_eq "the time of the file" "$(stat -c %Y "$DEP/.secrets/cert.p12")" "$(get "d['custom_files'][0]['mtime']")"
+if grep -q 'top-secret' "$T/out"; then fail "the content stays on the server"; else pass "the content stays on the server"; fi
+sed -i '/^CUSTOM_SECRETS_FILES=/d' "$DEP/.env"; rm -rf "$DEP/.secrets"
+
 section "recheck note of the drill worker (~/.odoo-validator/checks/<svc>.json)"
 HOME="$HOME_DIR" "$DEP/scripts/read-drill-reports.sh" > "$T/out" 2>/dev/null
 check_eq "no note yet: recheck is null" "None" "$(get "d['recheck']")"
