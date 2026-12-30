@@ -104,6 +104,57 @@ Run directly from the repository root:
 <details>
 <summary>
 
+# Upgrade Modules Offline
+
+</summary>
+
+Stops Odoo, upgrades modules in a one-off container, then starts Odoo again. Use it when an upgrade inside the running container (`upgrade_modules.sh`) fails with `canceling statement due to lock timeout`, or for large upgrades. Odoo is unavailable to users while it runs. Back up the database first.
+
+```bash
+# Upgrade installed modules (comma-separated, no spaces)
+sudo ./scripts/upgrade_modules_offline.sh <DB_NAME> sale,stock
+
+# Leave Odoo stopped after a clean upgrade
+sudo ./scripts/upgrade_modules_offline.sh <DB_NAME> sale,stock --no-start
+```
+
+- Module names that are not installed are refused before Odoo is stopped.
+- If the upgrade exits with an error or logs an `ERROR` or `CRITICAL` line, Odoo stays stopped. The script prints the errors, the log file, and the command to start Odoo.
+- Over SSH, run it inside `tmux` or `screen`: a lost connection ends the script and Odoo stays stopped.
+
+</details>
+
+<details>
+<summary>
+
+# Odoo View Manager
+
+</summary>
+
+Shows, disables or enables Odoo views by external ID, directly in the database. It works while Odoo is running or stopped. Running workers reload by themselves.
+
+```bash
+sudo ./scripts/odoo-view-manager.sh status  -d <DB_NAME> module.view_id
+sudo ./scripts/odoo-view-manager.sh disable -d <DB_NAME> module.view_id
+sudo ./scripts/odoo-view-manager.sh enable  -d <DB_NAME> module.view_id
+```
+
+Example: a module upgrade fails with `Field "..." does not exist in model "..."` because another module overwrote one of its views.
+
+```bash
+sudo ./scripts/odoo-view-manager.sh disable -d <DB_NAME> module.view_id
+sudo ./scripts/upgrade_modules_offline.sh <DB_NAME> module --no-start
+sudo ./scripts/odoo-view-manager.sh enable -d <DB_NAME> module.view_id
+sudo docker compose up -d --no-build odoo
+```
+
+Odoo does not validate the view when it is enabled this way. Open the form afterwards.
+
+</details>
+
+<details>
+<summary>
+
 # Odoo Worker Monitor
 
 </summary>

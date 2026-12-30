@@ -255,6 +255,8 @@ docker compose exec odoo odoo-module-upgrade example_database_name --update=modu
 docker compose exec odoo odoo-module-upgrade example_database_name --update=all
 ```
 
+If the upgrade fails with a lock timeout, use `scripts/upgrade_modules_offline.sh`. It stops Odoo during the upgrade. See [scripts/README.md](scripts/README.md).
+
 <details>
   <summary>You can get <code>$SERVICE_NAME</code> by running <code>docker compose ps</code> in your root repository where docker compose file located. </summary>
 
