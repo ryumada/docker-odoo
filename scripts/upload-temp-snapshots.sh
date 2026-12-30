@@ -404,8 +404,7 @@ upload_to_gdrive_file() {
   fi
 
   local start_byte=0
-  local chunk_index=0
-  local max_retries=3
+  local max_retries=8 retry_delay  # waits 5, 10, 20, 40, then 60s: about 5 minutes without progress
   local retry_count=0
   local upload_completed=false
   local uploaded_id=""
@@ -420,8 +419,9 @@ upload_to_gdrive_file() {
     log_info "Uploading ${pct}% (${start_byte}-${end_byte}/${file_size} bytes) to Google Drive..."
 
     local http_response http_status response_body
-    http_response=$( (dd if="$file_path" bs="$chunk_size" skip="$chunk_index" count=1 status=none | \
-      curl -s -w "\n%{http_code}" -X PUT \
+    # Read by byte offset: Drive can keep only part of a chunk, so a resume may start inside one
+    http_response=$( (dd if="$file_path" bs=1M iflag=skip_bytes,count_bytes,fullblock skip="$start_byte" count="$current_chunk_len" status=none | \
+      curl -s --connect-timeout 10 --speed-limit 1 --speed-time 300 -w "\n%{http_code}" -X PUT \
         -H "Content-Length: $current_chunk_len" \
         -H "Content-Range: bytes ${start_byte}-${end_byte}/${file_size}" \
         --data-binary @- \
@@ -432,7 +432,6 @@ upload_to_gdrive_file() {
 
     if [ "$http_status" = "308" ]; then
       start_byte=$((end_byte + 1))
-      chunk_index=$((chunk_index + 1))
       retry_count=0
     elif [ "$http_status" = "200" ] || [ "$http_status" = "201" ]; then
       log_success "Google Drive upload completed: $target_filename"
@@ -449,19 +448,23 @@ except Exception: print("")' <<< "$response_body")
         return 1
       fi
 
-      sleep 2
+      retry_delay=$((5 * 2 ** (retry_count - 1)))
+      [ "$retry_delay" -gt 60 ] && retry_delay=60
+      log_info "Retry $retry_count/$max_retries in ${retry_delay}s..."
+      sleep "$retry_delay"
       local status_response query_status last_byte
-      status_response=$(curl -s -i -X PUT \
+      status_response=$(curl -s -i --connect-timeout 10 --max-time 60 -X PUT \
         -H "Content-Length: 0" \
         -H "Content-Range: bytes */$file_size" \
-        "$session_uri")
+        "$session_uri" || true)
 
       query_status=$(echo "$status_response" | grep "^HTTP" | awk '{print $2}')
       if [ "$query_status" = "308" ]; then
         last_byte=$(echo "$status_response" | grep -i "^range:" | tr -d '\r' | awk -F'-' '{print $2}')
         if [ -n "$last_byte" ]; then
           start_byte=$((last_byte + 1))
-          chunk_index=$((start_byte / chunk_size))
+        else
+          start_byte=0  # no Range header: Drive has nothing yet
         fi
       elif [ "$query_status" = "200" ] || [ "$query_status" = "201" ]; then
         log_success "Google Drive upload completed during status check: $target_filename"

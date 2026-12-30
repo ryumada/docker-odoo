@@ -399,8 +399,7 @@ function upload_snapshot() {
   fi
 
   local start_byte=0
-  local chunk_index=0
-  local max_retries=3
+  local max_retries=8 retry_delay  # waits 5, 10, 20, 40, then 60s: about 5 minutes without progress
   local retry_count=0
   local uploaded_file_id=""
 
@@ -416,8 +415,9 @@ function upload_snapshot() {
     log_info "Uploading bytes ${start_byte}-${end_byte}/${file_size} (${pct}%)..."
 
     local http_response http_status response_body
-    http_response=$( (dd if="$file_path" bs="$chunk_size" skip="$chunk_index" count=1 status=none | \
-      curl -s -w "\n%{http_code}" -X PUT \
+    # Read by byte offset: Drive can keep only part of a chunk, so a resume may start inside one
+    http_response=$( (dd if="$file_path" bs=1M iflag=skip_bytes,count_bytes,fullblock skip="$start_byte" count="$current_chunk_len" status=none | \
+      curl -s --connect-timeout 10 --speed-limit 1 --speed-time 300 -w "\n%{http_code}" -X PUT \
         -H "Content-Length: $current_chunk_len" \
         -H "Content-Range: bytes ${start_byte}-${end_byte}/${file_size}" \
         --data-binary @- \
@@ -429,23 +429,25 @@ function upload_snapshot() {
     if [ "$http_status" -eq 308 ]; then
       # Chunk uploaded successfully, advance to next chunk
       start_byte=$((end_byte + 1))
-      chunk_index=$((chunk_index + 1))
       retry_count=0
     elif [ "$http_status" -eq 200 ] || [ "$http_status" -eq 201 ]; then
       uploaded_file_id=$(echo "$response_body" | grep -o '"id": *"[^"]*"' | cut -d'"' -f4)
       break
     else
       retry_count=$((retry_count + 1))
-      log_warn "Chunk upload failed (HTTP $http_status). Retry $retry_count of $max_retries in 5s..."
-      if [ "$retry_count" -ge "$max_retries" ]; then
+      log_warn "Chunk upload failed (HTTP $http_status) at byte $start_byte."
+      if [ "$retry_count" -gt "$max_retries" ]; then
         log_error "Max retries reached. Upload aborted."
         exit 1
       fi
-      sleep 5
+      retry_delay=$((5 * 2 ** (retry_count - 1)))
+      [ "$retry_delay" -gt 60 ] && retry_delay=60
+      log_info "Retry $retry_count of $max_retries in ${retry_delay}s..."
+      sleep "$retry_delay"
 
       # Query session for current uploaded byte offset
       local status_check
-      status_check=$(curl -s -i -X PUT \
+      status_check=$(curl -s -i --connect-timeout 10 --max-time 60 -X PUT \
         -H "Content-Range: bytes */$file_size" \
         "$session_uri" || true)
 
@@ -456,8 +458,9 @@ function upload_snapshot() {
         last_byte=$(echo "$range_header" | awk -F'-' '{print $2}')
         if [ -n "$last_byte" ] && [[ "$last_byte" =~ ^[0-9]+$ ]]; then
           start_byte=$((last_byte + 1))
-          chunk_index=$((start_byte / chunk_size))
         fi
+      elif echo "$status_check" | grep -q '^HTTP/[0-9.]* 308'; then
+        start_byte=0  # no Range header: Drive has nothing yet
       fi
     fi
   done

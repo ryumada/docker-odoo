@@ -2,7 +2,8 @@
 set -o pipefail
 # Category: Test
 # Description: The snapshot tool records why a Google Drive upload failed (curl exit code or HTTP error) for
-#              status.json's last_gdrive_error (scripts/example/snapshot.sh.example).
+#              status.json's last_gdrive_error (scripts/example/snapshot.sh.example), and every uploader resumes
+#              at the exact byte after Drive kept only part of a chunk.
 # Usage: ./tests/test_gdrive_upload_error.sh
 # Dependencies: bash, openssl, python3, dd
 #
@@ -60,6 +61,44 @@ check_eq "chunk upload: HTTP error" "1|chunk upload at byte 0: HTTP 500: Backend
   "$(upload "$OPEN"' printf "{\"message\": \"Backend Error\"}\n500"' </dev/null)"
 check_eq "a successful upload records no error" "0|" \
   "$(upload "$OPEN"' printf "{\"id\": \"F1\"}\n200"' </dev/null)"
+
+# Drive keeps only half of the second chunk, then the connection drops: the upload must resume inside that chunk
+head -c 1300000 /dev/urandom > "$T/big.tar.zst"
+resume() {  # resume SCRIPT FUNCTION ARGS...: prints "rc|same or different bytes on the fake Drive"
+  local script="$1" fn="$2"; shift 2
+  : > "$T/drive"; rm -f "$T/dropped" "$T"/res*
+  sed -n "/^\(function \)\?$fn() {/,/^}/p" "$REPO/$script" > "$T/resume.sh"
+  ( log_info() { :; }; log_success() { :; }; log_warn() { :; }; log_error() { :; }; sleep() { :; }
+    snap_upload_error() { :; }; snap_check_or_create_sidecar() { :; }; snap_update_status() { :; }
+    gds_publish_sidecar() { :; }; resolve_access_token() { echo tok; }; resolve_gdrive_access_token() { echo tok; }
+    SERVICE_NAME=svc REPOSITORY_OWNER=nobody
+    curl() {
+      local have range start end
+      have=$(wc -c < "$T/drive")
+      case "$*" in
+        *uploadType=resumable*) printf 'HTTP/2 200 \r\nlocation: https://x/s\r\n\r\n'; return 0 ;;
+        *"bytes */"*) printf 'HTTP/2 308 \r\nrange: bytes=0-%s\r\n\r\n' "$((have - 1))"; return 0 ;;
+      esac
+      range=$(grep -oE 'bytes [0-9]+-[0-9]+' <<< "$*"); start=${range#bytes }; end=${start#*-}; start=${start%-*}
+      cat > "$T/part"
+      # Like HTTP/2: a body that does not match its Content-Length is a PROTOCOL_ERROR
+      if [ "$start" -ne "$have" ] || [ "$(wc -c < "$T/part")" -ne "$((end - start + 1))" ]; then printf '\n000'; return 92; fi
+      if [ "$start" -gt 0 ] && [ ! -e "$T/dropped" ]; then
+        touch "$T/dropped"; head -c 262144 "$T/part" >> "$T/drive"; printf '\n000'; return 92
+      fi
+      cat "$T/part" >> "$T/drive"
+      if [ "$end" -eq 1299999 ]; then printf '{"id": "F1"}\n200'; else printf '\n308'; fi
+    }
+    source "$T/resume.sh"
+    "$fn" "$@" ) >/dev/null 2>&1 </dev/null
+  echo "$?|$(cmp -s "$T/big.tar.zst" "$T/drive" && echo same || echo different)"
+}
+check_eq "snapshot tool resumes inside a chunk" "0|same" \
+  "$(resume scripts/example/snapshot.sh.example upload_to_gdrive "$T/big.tar.zst" tok "" "" 524288 "" svc)"
+check_eq "upload-temp-snapshots.sh resumes inside a chunk" "0|same" \
+  "$(resume scripts/upload-temp-snapshots.sh upload_to_gdrive_file "$T/big.tar.zst" n tok "" "" 524288 "" svc)"
+check_eq "upload-snapshot.sh resumes inside a chunk" "0|same" \
+  "$(resume scripts/upload-snapshot.sh upload_snapshot "$T/big.tar.zst" tok "" 524288 "" n)"
 
 echo
 echo "Results: $passed passed, $failed failed"
